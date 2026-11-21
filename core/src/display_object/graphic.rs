@@ -4,6 +4,7 @@ use crate::avm2::{
     StageObject as Avm2StageObject,
 };
 use crate::context::{RenderContext, UpdateContext};
+use crate::display_object::scale9::{self, Aff, Grid, Placement};
 use crate::display_object::{BoundsMode, DisplayObjectBase};
 use crate::drawing::Drawing;
 use crate::library::MovieLibrarySource;
@@ -17,6 +18,8 @@ use gc_arena::lock::Lock;
 use gc_arena::{Collect, Gc, Mutation};
 use ruffle_common::utils::HasPrefixField;
 use ruffle_render::backend::ShapeHandle;
+use ruffle_render::bitmap::BitmapSource;
+use ruffle_render::shape_utils::DistilledShape;
 use ruffle_render::commands::CommandHandler;
 use std::cell::{OnceCell, RefCell, RefMut};
 
@@ -43,6 +46,18 @@ pub struct GraphicData<'gc> {
     /// This is lazily allocated on demand, to make `GraphicData` smaller in the common case.
     #[collect(require_static)]
     drawing: OnceCell<Box<RefCell<Drawing>>>,
+    /// GFx Scale9Grid geometry for the current transforms.
+    #[collect(require_static)]
+    scale9: RefCell<Option<(Scale9Key, ShapeHandle)>>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Scale9Key {
+    chain: Aff,
+    s9g: Aff,
+    rect: Rectangle<Twips>,
+    bounds: Rectangle<Twips>,
+    world_scale: f64,
 }
 
 impl<'gc> Graphic<'gc> {
@@ -69,6 +84,7 @@ impl<'gc> Graphic<'gc> {
                 class: Lock::new(None),
                 avm2_object: Lock::new(None),
                 drawing: OnceCell::new(),
+                scale9: RefCell::new(None),
             },
         ))
     }
@@ -103,6 +119,7 @@ impl<'gc> Graphic<'gc> {
                 class: Lock::new(None),
                 avm2_object: Lock::new(None),
                 drawing: OnceCell::new(),
+                scale9: RefCell::new(None),
             },
         ))
     }
@@ -127,6 +144,43 @@ impl<'gc> Graphic<'gc> {
     ///
     /// Shapes are not tessellated when they are defined: the first draw tessellates
     /// at the scale it is drawn at.
+    /// GFx renders shapes under a sprite with a Scale9Grid through the grid (see `scale9`).
+    fn scale9_handle(self, context: &mut RenderContext<'_, 'gc>, world: &Matrix) -> Option<ShapeHandle> {
+        let mut chain = Aff::from(self.base().matrix());
+        let mut node = self.parent();
+        let (sprite, rect) = loop {
+            let p = node?;
+            let r = p.scaling_grid();
+            if r.x_min < r.x_max && r.y_min < r.y_max {
+                break (p, r);
+            }
+            chain = Aff::from(p.base().matrix()).then(&chain);
+            node = p.parent();
+        };
+        let s9g = Aff::from(sprite.base().matrix());
+        let bounds = sprite.bounds(BoundsMode::Engine);
+        let w = Aff::from(*world);
+        let world_scale = (w.a * w.d - w.b * w.c).abs().sqrt();
+        let key = Scale9Key { chain, s9g, rect, bounds, world_scale };
+        if let Some((k, handle)) = &*self.0.scale9.borrow()
+            && *k == key
+        {
+            return Some(handle.clone());
+        }
+        let back = s9g.then(&chain).inverse()?;
+        let grid = Grid::new(rect, bounds, s9g);
+        let place = Placement { grid: &grid, chain, back, world_scale };
+        let shared = self.0.shared.get();
+        let library = context.library.library_for_movie(shared.movie)?;
+        let source = MovieLibrarySource { library };
+        let distilled: DistilledShape<'_> = (&shared.shape).into();
+        let size = |id| source.bitmap_size(id).map(|s| (s.width, s.height));
+        let built = scale9::build(&distilled, &place, &size);
+        let handle = context.renderer.register_shape_with_scale(built.distilled(), &source, world_scale as f32);
+        *self.0.scale9.borrow_mut() = Some((key, handle.clone()));
+        Some(handle)
+    }
+
     fn get_or_retessellate_handle(
         self,
         context: &mut RenderContext<'_, 'gc>,
@@ -250,6 +304,13 @@ impl<'gc> TDisplayObject<'gc> for Graphic<'gc> {
             drawing.borrow().render(context);
         } else if !self.0.shared.get().shape.shape.is_empty() {
             let transform = context.transform_stack.transform();
+
+            if crate::gfx_compat::enabled()
+                && let Some(handle) = self.scale9_handle(context, &transform.matrix)
+            {
+                context.commands.render_shape(handle, transform);
+                return;
+            }
 
             // Calculate the current scale from the transform, to determine if
             // we can reuse a cached tessellation or need to retessellate.

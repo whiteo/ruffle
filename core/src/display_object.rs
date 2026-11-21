@@ -37,6 +37,7 @@ mod interactive;
 mod loader_display;
 mod morph_shape;
 mod movie_clip;
+mod scale9;
 mod stage;
 mod text;
 mod text_line;
