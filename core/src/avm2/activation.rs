@@ -1174,6 +1174,14 @@ impl<'a, 'gc> Activation<'a, 'gc> {
         let return_value = self.pop_stack();
 
         if let Some(return_type) = return_type {
+            // GFx returns a non-Class value from a method typed `:Class` unchanged (L2's
+            // FindLinkageObject.names returns `new C()`); Flash Player throws #1034.
+            if crate::gfx_compat::enabled()
+                && return_type == self.avm2().class_defs().class
+                && !return_value.is_of_type(return_type)
+            {
+                return Ok(return_value);
+            }
             return_value.coerce_to_type(self, return_type)
         } else {
             Ok(return_value)

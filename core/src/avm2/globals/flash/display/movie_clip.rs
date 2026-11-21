@@ -432,6 +432,12 @@ pub fn goto_frame<'gc>(
 
                 let frame = mc.frame_label_to_number(&frame_or_label, activation.context);
 
+                if frame.is_none() && crate::gfx_compat::enabled() {
+                    // GFx (MovieImpl::GotoLabeledFrame, NWindow sub_1004B8D0) logs an unknown
+                    // label and stays on the current frame instead of throwing #2109.
+                    tracing::warn!("GotoLabeledFrame('{frame_or_label}') unknown label");
+                    return Ok(());
+                }
                 if activation.caller_movie_or_root().version() >= 11 {
                     if let Some(frame) = frame {
                         frame as i32
