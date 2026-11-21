@@ -398,11 +398,17 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
             return;
         }
 
-        self.0.bitmap_data.get().render(
-            self.0.smoothing.get(),
-            context,
-            self.0.pixel_snapping.get(),
-        );
+        // GFx stores pixelSnapping but its bitmap shape (sub_10224880) never reads it: the
+        // fractional matrix reaches the GPU. Flash Player snaps (AUTO rounds at scale 1).
+        let snapping = if crate::gfx_compat::enabled() {
+            PixelSnapping::Never
+        } else {
+            self.0.pixel_snapping.get()
+        };
+        self.0
+            .bitmap_data
+            .get()
+            .render(self.0.smoothing.get(), context, snapping);
     }
 
     fn object1(self) -> Option<crate::avm1::Object<'gc>> {
