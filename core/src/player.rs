@@ -31,7 +31,7 @@ use crate::context_menu::{
 };
 use crate::display_object::Avm2MousePick;
 use crate::display_object::{
-    EditText, GotoInfo, InteractiveObject, Stage, StageAlign, StageDisplayState, StageScaleMode,
+    EditText, GotoInfo, HitTestOptions, InteractiveObject, Stage, StageAlign, StageDisplayState, StageScaleMode,
     StopOrPlay, TInteractiveObject, WindowMode,
 };
 use crate::events::GamepadButton;
@@ -2245,6 +2245,20 @@ impl Player {
                 }
             }
         }
+    }
+
+    /// GFx `Movie::HitTest(x, y, HitTest_ShapesNoInvisible)` on the whole stage, at a viewport pixel:
+    /// whether a visible shape of the movie is there (how NWindow picks the container under
+    /// the mouse, `sub_107CE0A0`).
+    pub fn gfx_hit_test(&mut self, x: f64, y: f64) -> bool {
+        self.mutate_with_update_context(|context| {
+            let point = context.stage.inverse_view_matrix() * Point::from_pixels(x, y);
+            let stage = context.stage;
+            let options = HitTestOptions::SKIP_INVISIBLE | HitTestOptions::SKIP_MASK;
+            stage
+                .iter_render_list()
+                .any(|child| child.hit_test_shape(context, point, options))
+        })
     }
 
     /// Runs the closure `f` with an `UpdateContext`.
