@@ -25,6 +25,12 @@ pub fn lenient_extra_arguments() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// GFx `getproperty` (`sub_10247F40`) leaves undefined when an object has no such property and
+/// throws ReferenceError 1069 only for primitive receivers; Flash Player throws for sealed objects.
+pub fn lenient_sealed_read() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 /// Per-player state of the Scaleform built-ins (`scaleform.gfx.Extensions` and friends).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GfxState {

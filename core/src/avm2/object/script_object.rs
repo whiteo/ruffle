@@ -204,7 +204,7 @@ impl<'gc> ScriptObjectWrapper<'gc> {
             // Special case: Unresolvable properties on dynamic classes are treated
             // as dynamic properties that have not yet been set, and yield
             // `undefined`
-            if self.is_sealed() {
+            if self.is_sealed() && !crate::gfx_compat::lenient_sealed_read() {
                 Err(error::make_reference_error(
                     activation,
                     error::ReferenceErrorCode::InvalidRead,

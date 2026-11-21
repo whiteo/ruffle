@@ -101,6 +101,12 @@ impl<'gc> VectorObject<'gc> {
     ) -> Option<Error<'gc>> {
         // TODO the error thrown sometimes depends on JIT behavior
 
+        // GFx GetVectorInd (`sub_1021B8D0`) rejects a negative/fractional/too large name as an
+        // index, so the read is a plain property lookup (undefined); Flash Player throws 1125.
+        if crate::gfx_compat::enabled() {
+            return None;
+        }
+
         if activation.caller_movie_or_root().version() >= 11 {
             // When in >=SWFv11, a RangeError is always thrown.
             let storage_len = self.0.vector.borrow().length();
@@ -209,6 +215,8 @@ impl<'gc> TObject<'gc> for VectorObject<'gc> {
 
         if let Some(value) = dynamic_lookup {
             Ok(value)
+        } else if crate::gfx_compat::lenient_sealed_read() {
+            Ok(Value::Undefined)
         } else {
             // Despite being declared dynamic, Vector classes act as if sealed
             Err(make_reference_error(
