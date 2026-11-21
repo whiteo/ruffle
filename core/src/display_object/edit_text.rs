@@ -1661,6 +1661,13 @@ impl<'gc> EditText<'gc> {
         }
     }
 
+    /// Focused, editable, with a caret (not a range) to show.
+    pub fn has_caret(self) -> bool {
+        self.has_focus()
+            && !self.0.flags.get().contains(EditTextFlag::READ_ONLY)
+            && self.0.selection.get().is_some_and(|s| s.is_caret())
+    }
+
     pub fn reset_selection_blinking(self) {
         if let Some(mut selection) = self.0.selection.get() {
             selection.reset_blinking();
@@ -3271,6 +3278,13 @@ impl<'gc> TInteractiveObject<'gc> for EditText<'gc> {
         focused: bool,
         _other: Option<InteractiveObject<'gc>>,
     ) {
+        if focused
+            && crate::gfx_compat::enabled()
+            && let Some(mut selection) = self.0.selection.get()
+        {
+            selection.hold_on_focus();
+            self.0.selection.set(Some(selection));
+        }
         if !focused {
             // Commit IME on focus lost.
             self.ensure_ime_committed(context);
@@ -3515,8 +3529,18 @@ impl TextSelection {
 
     /// Returns true if the caret should not be visible now due to blinking.
     pub fn blinks_now(&self) -> bool {
-        let millis = (Utc::now() - self.blink_epoch).num_milliseconds() as u32;
+        let millis = (Utc::now() - self.blink_epoch).num_milliseconds();
+        if millis < 0 {
+            return false;
+        }
+        let millis = millis as u32;
         2 * (millis % Self::BLINK_CYCLE_DURATION_MS) >= Self::BLINK_CYCLE_DURATION_MS
+    }
+
+    /// GFx keeps a caret lit about 1.0 s after the field gets focus before it blinks
+    /// (EditorKit `sub_100D8240`, flag 0x10); a moved caret is lit for the usual half period.
+    pub fn hold_on_focus(&mut self) {
+        self.blink_epoch = Utc::now() + chrono::Duration::milliseconds(500);
     }
 }
 

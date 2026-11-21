@@ -2044,6 +2044,15 @@ impl Player {
 
     #[instrument(name = "render", level = "debug", skip_all)]
     fn render_impl<const DRAW_FRAME: bool>(&mut self) {
+        // A blinking caret changes the picture with nothing else changing: a focused text field
+        // drawn through a bitmap cache (its own or an ancestor's filters) is redrawn every frame.
+        self.mutate_with_update_context(|context| {
+            if let Some(text) = context.focus_tracker.get_as_edit_text()
+                && text.has_caret()
+            {
+                text.invalidate_cached_bitmap();
+            }
+        });
         let invalidated = self.enter_arena(|_, gc_root, _| gc_root.stage.invalidated());
 
         if invalidated {
