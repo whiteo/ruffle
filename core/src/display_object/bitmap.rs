@@ -405,10 +405,13 @@ impl<'gc> TDisplayObject<'gc> for Bitmap<'gc> {
         } else {
             self.0.pixel_snapping.get()
         };
+        // GFx draws at the client's own size and Windows stretches the DPI-unaware frame bilinearly;
+        // a host rendering at device size (view scale != 1) smooths bitmaps to match that stretch.
+        let stretched = crate::gfx_compat::enabled() && context.stage.view_matrix().a != 1.0;
         self.0
             .bitmap_data
             .get()
-            .render(self.0.smoothing.get(), context, snapping);
+            .render(self.0.smoothing.get() || stretched, context, snapping);
     }
 
     fn object1(self) -> Option<crate::avm1::Object<'gc>> {
