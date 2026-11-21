@@ -726,6 +726,13 @@ impl<'gc> MovieLoader<'gc> {
         Box::pin(async move {
             let request_url = request.url().to_string();
             let resolved_url = player.lock().unwrap().navigator().resolve_url(&request_url);
+            let gfx_url = crate::gfx_compat::enabled().then(|| {
+                let root = player
+                    .lock()
+                    .unwrap()
+                    .mutate_with_update_context(|uc| uc.root_swf.url().to_string());
+                crate::gfx_compat::build_url(&root, &request_url)
+            });
 
             let fetch = player.lock().unwrap().fetch(request, FetchReason::LoadSwf);
 
@@ -786,6 +793,7 @@ impl<'gc> MovieLoader<'gc> {
                     )?;
                 }
                 Ok((body, url, status, redirected)) => {
+                    let url = gfx_url.unwrap_or(url);
                     Self::on_success(player, handle, loader_url, body, url, status, redirected)?;
                 }
                 Err(response) => {

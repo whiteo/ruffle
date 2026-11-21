@@ -31,6 +31,25 @@ pub fn lenient_sealed_read() -> bool {
     ENABLED.load(Ordering::Relaxed)
 }
 
+/// The FileURL GFx gives a movie loaded by `Loader.load(url)` (its `loaderInfo.url`): the default
+/// URLBuilder (`sub_10011BD0`) puts a relative url under the main movie's directory
+/// (ExtractFilePath `sub_10011C60`, empty without a slash), else keeps it verbatim. Flash Player
+/// reports the resolved absolute URL.
+pub fn build_url(main_movie_url: &str, url: &str) -> String {
+    let b = url.as_bytes();
+    let absolute = b.first().is_some_and(|c| matches!(c, b'/' | b'\\'))
+        || url.contains("://")
+        || (b.len() > 1 && b[1] == b':');
+    let dir = main_movie_url
+        .rfind(['/', '\\'])
+        .map_or("", |i| &main_movie_url[..=i]);
+    if absolute || dir.is_empty() {
+        url.to_owned()
+    } else {
+        format!("{dir}{url}")
+    }
+}
+
 /// Per-player state of the Scaleform built-ins (`scaleform.gfx.Extensions` and friends).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct GfxState {
