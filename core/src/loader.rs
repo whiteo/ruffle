@@ -1694,7 +1694,11 @@ impl<'gc> MovieLoader<'gc> {
                 .and_then(|o| o.as_application_domain())
                 .unwrap_or_else(|| {
                     let parent_domain = default_domain;
-                    Avm2Domain::movie_domain(uc, parent_domain)
+                    if crate::gfx_compat::shared_loader_domain() {
+                        parent_domain
+                    } else {
+                        Avm2Domain::movie_domain(uc, parent_domain)
+                    }
                 })
         } else {
             // This is necessary when the MovieLoaderData is AVM1,

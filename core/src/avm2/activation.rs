@@ -210,7 +210,10 @@ impl<'a, 'gc> Activation<'a, 'gc> {
         signature: &[ResolvedParamConfig<'gc>],
         user_arguments: FunctionArgs<'_, 'gc>,
     ) -> Result<(), Error<'gc>> {
-        if user_arguments.len() > signature.len() && !method.is_variadic() && !method.is_unchecked()
+        if user_arguments.len() > signature.len()
+            && !method.is_variadic()
+            && !method.is_unchecked()
+            && !crate::gfx_compat::lenient_extra_arguments()
         {
             return Err(make_error_1063(self, method, user_arguments.len()));
         }
