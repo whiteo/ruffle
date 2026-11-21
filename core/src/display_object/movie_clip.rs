@@ -606,6 +606,17 @@ impl<'gc> MovieClip<'gc> {
 
         shared.import_exports_of_importer(context);
 
+        // GFx: an imported AS3 library (its domain is the importer's, see `LoadManager`) defines its
+        // classes as soon as it is loaded, before the importer's own code runs.
+        if is_finished
+            && crate::gfx_compat::enabled()
+            && shared.importer_movie.is_some()
+            && shared.movie().is_action_script_3()
+            && let Err(e) = self.run_all_abc_and_symbol_tags(context)
+        {
+            tracing::error!("Error running imported library code: {e:?}");
+        }
+
         if is_finished {
             if progress.cur_preload_frame.get() == 1 {
                 // If this clip did not have any show frame tags,
@@ -621,6 +632,11 @@ impl<'gc> MovieClip<'gc> {
         }
 
         is_finished
+    }
+
+    /// For a movie loaded by ImportAssets: the movie that imported it.
+    pub fn importer_movie(self) -> Option<MovieClip<'gc>> {
+        self.0.shared.get().importer_movie
     }
 
     pub fn finish_importing(self) {
@@ -1515,12 +1531,43 @@ impl<'gc> MovieClip<'gc> {
         depth: Depth,
         place_object: &swf::PlaceObject,
     ) -> Option<DisplayObject<'gc>> {
+        self.instantiate_child_from(context, self.movie(), id, depth, place_object)
+    }
+
+    /// GFx: the symbol linked to the AS3 class a PlaceObject3 names, looked up in this movie's
+    /// domain; the symbol may live in another movie (e.g. an imported component library).
+    fn place_class_symbol(
+        self,
+        context: &mut UpdateContext<'gc>,
+        place_object: &swf::PlaceObject,
+    ) -> Option<(SwfMovie<'gc>, CharacterId)> {
+        let encoding = swf::SwfStr::encoding_for_version(self.swf_version());
+        let full = place_object.class_name?.to_str_lossy(encoding).into_owned();
+        let domain = context.library.library_for_movie(self.movie())?.try_avm2_domain()?;
+        let mut activation = Avm2Activation::from_nothing(context);
+        let name = AvmString::new_utf8(activation.gc(), full);
+        let class = domain
+            .get_defined_value_handling_vector(&mut activation, name)
+            .ok()?
+            .as_object()?
+            .as_class_object()?
+            .inner_class_definition();
+        context.library.avm2_class_registry().class_symbol(class)
+    }
+
+    fn instantiate_child_from(
+        self,
+        context: &mut UpdateContext<'gc>,
+        movie: SwfMovie<'gc>,
+        id: CharacterId,
+        depth: Depth,
+        place_object: &swf::PlaceObject,
+    ) -> Option<DisplayObject<'gc>> {
         if self.has_child_at_depth(depth) {
             context.avm_warning(&format!("Failed to place object at depth {depth}."));
             return None;
         }
 
-        let movie = self.movie();
         let library = context.library.library_for_movie_mut(movie);
         match library.instantiate_by_id(id, context.gc_context) {
             Some(child) => {
@@ -1847,6 +1894,19 @@ impl<'gc> MovieClip<'gc> {
                         clip.instantiate_child(context, id, params.depth(), &params.place_object)
                     {
                         // Set the place frame to the frame where the object *would* have been placed.
+                        child.set_place_frame(params.frame);
+                    }
+                }
+                (PlaceObjectAction::None, None, _) => {
+                    if let Some((movie, id)) = clip.place_class_symbol(context, &params.place_object)
+                        && let Some(child) = clip.instantiate_child_from(
+                            context,
+                            movie,
+                            id,
+                            params.depth(),
+                            &params.place_object,
+                        )
+                    {
                         child.set_place_frame(params.frame);
                     }
                 }
@@ -4332,7 +4392,15 @@ impl<'gc, 'a> MovieClip<'gc> {
     //
     // We need to match this behavior exactly, in order for flascc/crossbridge games like 'minidash'
     // to work correctly.
-    fn run_abc_and_symbol_tags(
+    /// GFx imports: every frame's DoAbc/SymbolClass of an imported library, in frame order.
+    pub(crate) fn run_all_abc_and_symbol_tags(self, context: &mut UpdateContext<'gc>) -> Result<(), Error> {
+        for frame in self.0.shared.get().eager_frames() {
+            self.run_abc_and_symbol_tags(context, frame)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn run_abc_and_symbol_tags(
         self,
         context: &mut UpdateContext<'gc>,
         current_frame: FrameNumber,
@@ -4504,8 +4572,12 @@ impl<'gc, 'a> MovieClip<'gc> {
                     child.apply_place_object(context, &place_object);
                 }
             }
-            // Rejected by `read_place_object`.
-            PlaceObjectAction::None => {}
+            // Only GFx class-name placements get past `read_place_object`.
+            PlaceObjectAction::None => {
+                if let Some((movie, id)) = self.place_class_symbol(context, &place_object) {
+                    self.instantiate_child_from(context, movie, id, place_object.depth.into(), &place_object);
+                }
+            }
         }
 
         Ok(())
@@ -4806,6 +4878,12 @@ impl<'gc> MovieClipShared<'gc> {
         context.library.library_for_movie_mut(self.movie())
     }
 
+    fn eager_frames(&self) -> Vec<FrameNumber> {
+        let mut frames: Vec<FrameNumber> = self.cell.borrow().eager_tags.keys().copied().collect();
+        frames.sort_unstable_by_key(|f| f.wrapping_add(1));
+        frames
+    }
+
     fn take_eager_tags(&self, frame: FrameNumber) -> Option<EagerTags> {
         let mut write = self.cell.borrow_mut();
         let tags = write.eager_tags.remove(&frame);
@@ -4848,7 +4926,9 @@ fn read_place_object<'a>(
     } else {
         reader.read_place_object_2_or_3(version)
     }?;
-    if place_object.action == swf::PlaceObjectAction::None {
+    // GFx places an instance of a class by name (PlaceObject3 class name, no character id).
+    let by_class = crate::gfx_compat::enabled() && place_object.class_name.is_some();
+    if place_object.action == swf::PlaceObjectAction::None && !by_class {
         // TODO How does Flash handle this?
         // Quick testing shows that it's either ignored or the movie is halted
         // depending on whether the depth is occupied. It appears that a warning

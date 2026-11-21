@@ -350,6 +350,7 @@ impl<'gc> LoadManager<'gc> {
 
                     player.lock().unwrap().mutate_with_update_context(|uc| {
                         let importer_movie = importer_movie.fetch(uc);
+                        let mut library_ready = true;
 
                         if matches!(content_type, ContentType::Swf) {
                             let movie = SwfMovieData::from_data(
@@ -371,7 +372,20 @@ impl<'gc> LoadManager<'gc> {
 
                             // Create library for exports before preloading
                             uc.library.library_for_movie_mut(clip.movie());
+                            // GFx: an imported AS3 library defines its classes in the importer's
+                            // domain before the importer's own code runs, so its definitions win.
+                            let gfx_domain = if crate::gfx_compat::enabled() && movie.is_action_script_3() {
+                                uc.library
+                                    .library_for_movie(importer_movie.movie())
+                                    .and_then(|l| l.try_avm2_domain())
+                            } else {
+                                None
+                            };
+                            if let Some(domain) = gfx_domain {
+                                uc.library.library_for_movie_mut(clip.movie()).set_avm2_domain(domain);
+                            }
                             let res = clip.preload(uc, &mut execution_limit);
+                            library_ready = res;
                             tracing::debug!(
                                 "Preloaded swf to run exports result {:?} {}",
                                 url,
@@ -384,7 +398,23 @@ impl<'gc> LoadManager<'gc> {
                             );
                         }
 
-                        importer_movie.finish_importing();
+                        if !crate::gfx_compat::enabled() {
+                            importer_movie.finish_importing();
+                        } else if library_ready {
+                            // GFx resolves imports recursively: release the importer only once the
+                            // library (and its own imports) is loaded, then resume the importers.
+                            let mut importer = importer_movie;
+                            loop {
+                                importer.finish_importing();
+                                let Some(next) = importer.importer_movie() else {
+                                    break;
+                                };
+                                if !importer.preload(uc, &mut ExecutionLimit::none()) {
+                                    break;
+                                }
+                                importer = next;
+                            }
+                        }
                     });
                     Ok(())
                 }
