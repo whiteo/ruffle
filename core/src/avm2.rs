@@ -192,6 +192,9 @@ pub struct Avm2<'gc> {
 
     #[collect(require_static)]
     pub optimizer_settings: OptimizerSettings,
+
+    #[collect(require_static)]
+    pub gfx: crate::gfx_compat::GfxState,
 }
 
 impl<'gc> Avm2<'gc> {
@@ -241,6 +244,7 @@ impl<'gc> Avm2<'gc> {
             root_api_version: ApiVersion::AllVersions,
 
             optimizer_settings: OptimizerSettings::enable_all(),
+            gfx: Default::default(),
         }
     }
 

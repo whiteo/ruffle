@@ -21,6 +21,7 @@ mod concurrent;
 mod date;
 mod error;
 pub mod flash;
+pub mod scaleform;
 mod function;
 pub mod global_scope;
 mod int;
@@ -103,6 +104,7 @@ pub struct SystemClasses<'gc> {
     pub date: ClassObject<'gc>,
     pub qname: ClassObject<'gc>,
     pub mouseevent: ClassObject<'gc>,
+    pub mouseeventex: ClassObject<'gc>,
     pub progressevent: ClassObject<'gc>,
     pub httpstatusevent: ClassObject<'gc>,
     pub textevent: ClassObject<'gc>,
@@ -286,6 +288,7 @@ impl<'gc> SystemClasses<'gc> {
             date: object,
             qname: object,
             mouseevent: object,
+            mouseeventex: object,
             progressevent: object,
             httpstatusevent: object,
             textevent: object,
@@ -737,6 +740,7 @@ pub fn init_native_system_classes(activation: &mut Activation<'_, '_>) {
             ("flash.events", "SecurityErrorEvent", securityerrorevent),
             ("flash.events", "IOErrorEvent", ioerrorevent),
             ("flash.events", "MouseEvent", mouseevent),
+            ("scaleform.gfx", "MouseEventEx", mouseeventex),
             ("flash.events", "FullScreenEvent", fullscreenevent),
             ("flash.events", "UncaughtErrorEvents", uncaughterrorevents),
             ("flash.events", "NetStatusEvent", netstatusevent),

@@ -761,6 +761,9 @@ impl<'gc> TInteractiveObject<'gc> for Avm2Button<'gc> {
         mut point: Point<Twips>,
         require_button_mode: bool,
     ) -> Avm2MousePick<'gc> {
+        if self.hit_test_disabled() {
+            return Avm2MousePick::Miss;
+        }
         // The button is hovered if the mouse is over any child nodes.
         if self.visible() && self.mouse_enabled() {
             if !self.global_in_scroll_rect(point) {

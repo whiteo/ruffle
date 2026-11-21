@@ -498,3 +498,14 @@ include "flash/utils/Timer.as"
 include "flash/xml/XMLNodeType.as"
 include "flash/xml/XMLNode.as" // XMLDocument extends XMLNode, so XMLNode needs to come before it.
 include "flash/xml/XMLDocument.as"
+
+// Scaleform GFx built-ins; the stubs GFx movies ship resolve to these.
+include "scaleform/gfx/Extensions.as"
+include "scaleform/gfx/MouseEventEx.as"
+include "scaleform/gfx/KeyboardEventEx.as"
+include "scaleform/gfx/FocusEventEx.as"
+include "scaleform/gfx/TextFieldEx.as"
+include "scaleform/gfx/InteractiveObjectEx.as"
+include "scaleform/gfx/FocusManager.as"
+include "scaleform/gfx/IMECandidateListStyle.as"
+include "scaleform/gfx/IMEEx.as"

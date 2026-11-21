@@ -121,8 +121,14 @@ impl<'gc> EventObject<'gc> {
     ) -> EventObject<'gc> {
         let local = target.local_mouse_position(activation.context);
 
-        let mouse_event_cls = activation.avm2().classes().mouseevent;
-        Self::from_class_and_args(
+        // GFx (NWindow `sub_101A9590`): with Extensions.enabled every mouse event is a MouseEventEx.
+        let gfx_ex = crate::gfx_compat::extensions_active(&activation.avm2().gfx);
+        let mouse_event_cls = if gfx_ex {
+            activation.avm2().classes().mouseeventex
+        } else {
+            activation.avm2().classes().mouseevent
+        };
+        let event = Self::from_class_and_args(
             activation,
             mouse_event_cls,
             &[
@@ -154,7 +160,21 @@ impl<'gc> EventObject<'gc> {
                 // delta
                 delta.into(),
             ],
-        )
+        );
+        if gfx_ex {
+            let button_idx = match button {
+                MouseButton::Right => 1,
+                MouseButton::Middle => 2,
+                MouseButton::Left | MouseButton::Unknown => 0,
+            };
+            let name = AvmString::new_utf8(activation.gc(), "buttonIdx");
+            let _ = Value::from(event).set_public_property(
+                name,
+                button_idx.into(),
+                activation,
+            );
+        }
+        event
     }
 
     pub fn mouse_event_down(

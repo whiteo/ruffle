@@ -196,6 +196,20 @@ pub struct EditTextData<'gc> {
     /// See <https://docs.ruffle.rs/en_US/FlashPlatform/reference/actionscript/3/flash/text/engine/package-detail.html>
     /// See <https://docs.ruffle.rs/en_US/as3/dev/WS9dd7ed846a005b294b857bfa122bd808ea6-8000.html>
     is_fte: Cell<bool>,
+
+    /// `TextFieldEx.setVerticalAlign` (Scaleform GFx DocView flags bits 2-3).
+    #[collect(require_static)]
+    gfx_valign: Cell<GfxVAlign>,
+}
+
+/// Scaleform GFx vertical text alignment inside the field's text rect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GfxVAlign {
+    #[default]
+    None,
+    Top,
+    Center,
+    Bottom,
 }
 
 impl EditTextData<'_> {
@@ -339,6 +353,7 @@ impl<'gc> EditText<'gc> {
                 bounds: Cell::new(*swf_tag.bounds()),
                 autosize_lazy_bounds: Cell::new(None),
                 autosize: Cell::new(autosize),
+                gfx_valign: Cell::new(GfxVAlign::None),
                 variable: Lock::new(variable),
                 bound_display_object: Lock::new(None),
                 class: Lock::new(None),
@@ -805,7 +820,7 @@ impl<'gc> EditText<'gc> {
         let bounds = self.0.bounds.get();
         let matrix = Matrix::translate(
             bounds.x_min + Self::GUTTER - Twips::from_pixels(self.0.hscroll.get()),
-            bounds.y_min + Self::GUTTER - self.0.vertical_scroll_offset(),
+            bounds.y_min + Self::GUTTER - self.0.vertical_scroll_offset() + self.gfx_valign_offset(),
         );
 
         if self.font_type() == FontType::Device {
@@ -816,6 +831,44 @@ impl<'gc> EditText<'gc> {
             matrix * Matrix::scale(self.device_font_scale_x(), 1.0f32)
         } else {
             matrix
+        }
+    }
+
+    pub fn gfx_valign(self) -> GfxVAlign {
+        self.0.gfx_valign.get()
+    }
+
+    pub fn set_gfx_valign(self, align: GfxVAlign) {
+        self.0.gfx_valign.set(align);
+        self.invalidate_cached_bitmap();
+    }
+
+    /// GFx DocView::Format (NWindow `sub_100D4EC0`): text height = bottom of the last line without
+    /// its leading; if it does not fit, only the lines that fully fit are aligned. Not rounded.
+    fn gfx_valign_offset(self) -> Twips {
+        let align = self.0.gfx_valign.get();
+        if matches!(align, GfxVAlign::None | GfxVAlign::Top) {
+            return Twips::ZERO;
+        }
+        let visible = self.0.bounds.get().height() - Self::GUTTER * 2;
+        let layout = self.0.layout.borrow();
+        let lines = layout.lines();
+        let Some(last) = lines.last() else {
+            return Twips::ZERO;
+        };
+        let mut text = last.bounds().extent_y();
+        if text > visible {
+            text = lines
+                .iter()
+                .map(|l| l.bounds().extent_y())
+                .take_while(|&b| b <= visible)
+                .last()
+                .unwrap_or(Twips::ZERO);
+        }
+        match align {
+            GfxVAlign::Center => (visible - text) / 2,
+            GfxVAlign::Bottom => visible - text,
+            GfxVAlign::None | GfxVAlign::Top => Twips::ZERO,
         }
     }
 
@@ -1246,7 +1299,7 @@ impl<'gc> EditText<'gc> {
         // [KJ] FP always displays the first visible line (sometimes masked, sometimes sticking out of bounds),
         //      culls any other line which is not fully visible; masking is always used for left/right bounds
         // TODO: also cull text that's simply out of screen, just like we cull whole DOs in render_self().
-        if origin.y() + Self::GUTTER - self.0.vertical_scroll_offset()
+        if origin.y() + Self::GUTTER - self.0.vertical_scroll_offset() + self.gfx_valign_offset()
             > self.0.bounds.get().height()
         {
             return;
@@ -2517,7 +2570,7 @@ impl<'gc> EditText<'gc> {
             return false;
         };
         position.x += Self::GUTTER + Twips::from_pixels(self.0.hscroll.get());
-        position.y += Self::GUTTER + self.0.vertical_scroll_offset();
+        position.y += Self::GUTTER + self.0.vertical_scroll_offset() - self.gfx_valign_offset();
 
         self.0.layout.borrow().boxes_iter().any(|layout| {
             layout.is_link()
@@ -3117,6 +3170,9 @@ impl<'gc> TInteractiveObject<'gc> for EditText<'gc> {
     ) -> Avm2MousePick<'gc> {
         // Don't do anything if run in an AVM1 context.
         if !self.as_displayobject().movie().is_action_script_3() {
+            return Avm2MousePick::Miss;
+        }
+        if self.hit_test_disabled() {
             return Avm2MousePick::Miss;
         }
 

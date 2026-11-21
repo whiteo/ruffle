@@ -3133,6 +3133,9 @@ impl<'gc> TInteractiveObject<'gc> for MovieClip<'gc> {
         if !self.movie().is_action_script_3() {
             return Avm2MousePick::Miss;
         }
+        if self.hit_test_disabled() {
+            return Avm2MousePick::Miss;
+        }
 
         if self.visible() {
             let this: InteractiveObject<'gc> = self.into();

@@ -80,6 +80,10 @@ bitflags! {
 
         /// Whether this `InteractiveObject` is currently focused.
         const HAS_FOCUS = 1 << 2;
+
+        /// `InteractiveObjectEx.setHitTestDisable` (Scaleform GFx): the object and its whole
+        /// subtree are skipped by mouse hit testing.
+        const HIT_TEST_DISABLE = 1 << 3;
     }
 }
 
@@ -161,6 +165,18 @@ pub trait TInteractiveObject<'gc>:
     fn set_mouse_enabled(self, value: bool) {
         self.raw_interactive()
             .set_flag(InteractiveObjectFlags::MOUSE_ENABLED, value)
+    }
+
+    #[no_dynamic]
+    fn hit_test_disabled(self) -> bool {
+        self.raw_interactive()
+            .contains_flag(InteractiveObjectFlags::HIT_TEST_DISABLE)
+    }
+
+    #[no_dynamic]
+    fn set_hit_test_disabled(self, value: bool) {
+        self.raw_interactive()
+            .set_flag(InteractiveObjectFlags::HIT_TEST_DISABLE, value)
     }
 
     /// Check if the interactive object accepts double-click events.
