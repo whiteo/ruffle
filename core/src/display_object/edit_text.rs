@@ -202,6 +202,22 @@ pub struct EditTextData<'gc> {
     gfx_valign: Cell<GfxVAlign>,
 }
 
+/// A GFx translator without `Cap_ReceiveHtml` gets an HTML field's plain text, trailing newlines
+/// stripped (L2's L2GFxTranslator::GetCaps = 2, `Cap_StripTrailingNewLines`), and the result
+/// replaces that text keeping its formatting.
+fn translate_html_spans(spans: &mut FormatSpans) {
+    let text = spans.text();
+    let mut end = text.len();
+    while end > 0 && matches!(text.get(end - 1), Some(13 | 10)) {
+        end -= 1;
+    }
+    if let Some(t) = crate::translator::translate(&text[..end]) {
+        let format = spans.get_text_format(0, 1);
+        spans.replace_text(0, end, &t);
+        spans.set_text_format(0, t.len(), &format);
+    }
+}
+
 /// Scaleform GFx vertical text alignment inside the field's text rect.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GfxVAlign {
@@ -285,14 +301,16 @@ impl<'gc> EditText<'gc> {
         };
 
         let mut text_spans = if swf_tag.is_html() {
-            FormatSpans::from_html(
+            let mut spans = FormatSpans::from_html(
                 &text,
                 default_format,
                 None,
                 swf_tag.is_multiline(),
                 false,
                 swf_movie.version(),
-            )
+            );
+            translate_html_spans(&mut spans);
+            spans
         } else {
             FormatSpans::from_text(text.into_owned(), default_format)
         };
@@ -513,6 +531,7 @@ impl<'gc> EditText<'gc> {
 
         if self.is_effectively_html() {
             self.0.parse_html(text);
+            translate_html_spans(&mut self.0.text_spans.borrow_mut());
             self.relayout(context);
         } else {
             self.set_text(text, context);
