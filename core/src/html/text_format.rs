@@ -237,7 +237,7 @@ impl TextFormat {
             size: Some(et.height().map(|h| h.to_pixels()).unwrap_or(12.0)),
             color: Some(
                 et.color()
-                    .map(|color| swf::Color::from_rgb(color.to_rgb(), 0))
+                    .map(|color| swf::Color::from_rgb(color.to_rgb(), gfx_tag_alpha(color.a)))
                     .unwrap_or_else(|| swf::Color::TRANSPARENT),
             ),
             align: Some(align),
@@ -465,6 +465,21 @@ impl Default for TextSpan {
     }
 }
 
+/// GFx keeps the alpha of a DefineEditText colour (`sub_10060AF0`); Flash Player drops it. In GFx
+/// mode alpha 0 in a format means "RGB only", so a tag alpha 0 is kept as 1.
+fn gfx_tag_alpha(a: u8) -> u8 {
+    if crate::gfx_compat::enabled() { a.max(1) } else { 0 }
+}
+
+/// GFx `<font color>` replaces only the RGB bits (`sub_100F8C80` at 0x100F9BC3).
+fn gfx_rgb_only_alpha(current: Option<swf::Color>) -> u8 {
+    if crate::gfx_compat::enabled() {
+        current.map_or(0, |c| c.a)
+    } else {
+        0
+    }
+}
+
 impl Default for TextSpanFont {
     fn default() -> Self {
         Self {
@@ -499,7 +514,12 @@ impl TextSpanFont {
         }
 
         if let Some(color) = tf.color {
-            self.color = color;
+            let a = if crate::gfx_compat::enabled() && color.a == 0 {
+                self.color.a
+            } else {
+                color.a
+            };
+            self.color = swf::Color { a, ..color };
         }
 
         if let Some(kerning) = &tf.kerning {
@@ -969,7 +989,8 @@ impl FormatSpans {
                                     hex.iter().take_while(|c| swf_is_ascii_hexdigit(*c)).count();
                                 let start = end.saturating_sub(6);
                                 if let Ok(rgb) = u32::from_wstr_radix(&hex[start..end], 16) {
-                                    format.color = Some(swf::Color::from_rgb(rgb, 0));
+                                    let a = gfx_rgb_only_alpha(format.color);
+                                    format.color = Some(swf::Color::from_rgb(rgb, a));
                                 }
                             }
 

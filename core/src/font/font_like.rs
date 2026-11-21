@@ -30,7 +30,12 @@ impl EvalParameters {
     /// Convert the formatting on a text span over to font evaluation
     /// parameters.
     pub fn from_span(span: &TextSpan) -> Self {
-        let color = swf::Color::from_rgb(span.font.color.to_rgb(), 0xFF);
+        // GFx draws glyphs with the format alpha (0 = never set = 0xFF); Flash Player always opaque.
+        let a = match span.font.color.a {
+            a @ 1.. if crate::gfx_compat::enabled() => a,
+            _ => 0xFF,
+        };
+        let color = swf::Color::from_rgb(span.font.color.to_rgb(), a);
         Self {
             height: Twips::from_pixels(span.font.size),
             letter_spacing: Twips::from_pixels(span.font.letter_spacing),
