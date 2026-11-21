@@ -1235,7 +1235,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
         if let Value::Object(object) = object_value {
             match name_value {
                 Value::Integer(_) | Value::Number(_) => {
-                    if let Some(index) = name_value.try_as_index()
+                    if let Some(index) = name_value
+                        .try_as_index()
+                        .or_else(|| crate::avm2::index::gfx_array_index(object, &name_value))
                         && let Some(value) = object.get_index_property(index)
                     {
                         let _ = self.pop_stack();
@@ -1339,7 +1341,9 @@ impl<'a, 'gc> Activation<'a, 'gc> {
         if let Value::Object(object) = object_value {
             match name_value {
                 Value::Integer(_) | Value::Number(_) => {
-                    if let Some(index) = name_value.try_as_index()
+                    if let Some(index) = name_value
+                        .try_as_index()
+                        .or_else(|| crate::avm2::index::gfx_array_index(object, &name_value))
                         && let Some(result) = object.set_index_property(self, index, value)
                     {
                         let _ = self.pop_stack();

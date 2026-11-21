@@ -87,3 +87,21 @@ pub fn parse_u32_index(name: &WStr, highest_permitted: u32) -> Option<u32> {
         Some(result)
     }
 }
+
+/// GFx `Array` turns any int/uint/Number property name into an index with ECMA ToUInt32 (NWindow
+/// `sub_1022CE90` -> `sub_10218380`): NaN and Infinity give 0, 1.7 gives 1, no integer check.
+/// Flash Player looks such a name up as a string ("NaN"). Applies to `Array` objects only.
+pub fn gfx_array_index(object: crate::avm2::Object<'_>, name: &crate::avm2::Value<'_>) -> Option<ArrayIndex> {
+    if !crate::gfx_compat::enabled() || object.as_array_object().is_none() {
+        return None;
+    }
+    let crate::avm2::Value::Number(d) = *name else {
+        return None;
+    };
+    let index = if d.is_finite() {
+        d.abs().floor().copysign(d).rem_euclid(4294967296.0) as u32
+    } else {
+        0
+    };
+    ArrayIndex::from_u32(index)
+}
