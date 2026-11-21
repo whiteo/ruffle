@@ -295,6 +295,8 @@ impl SwfMovieData {
                     self.parameters.push((key.into_owned(), value.into_owned()));
                 }
             }
+            // A bare name (GFx movies are named so, e.g. "OptionWnd") has no query.
+            Err(url::ParseError::RelativeUrlWithoutBase) => {}
             Err(e) => {
                 tracing::error!(
                     "Failed to parse loader URL when extracting query parameters: {}",
