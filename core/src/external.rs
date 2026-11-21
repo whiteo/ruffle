@@ -5,10 +5,11 @@ use crate::avm2::activation::Activation as Avm2Activation;
 use crate::avm2::error::Error as Avm2Error;
 use crate::avm2::object::{
     ArrayObject as Avm2ArrayObject, FunctionObject as Avm2FunctionObject,
-    ScriptObject as Avm2ScriptObject, TObject as _,
+    Object as Avm2Object, ScriptObject as Avm2ScriptObject, TObject as _,
 };
 use crate::avm2::{Avm2, FunctionArgs, Value as Avm2Value};
 use crate::context::UpdateContext;
+use crate::display_object::TDisplayObject as _;
 use crate::string::AvmString;
 use gc_arena::Collect;
 use std::borrow::Cow;
@@ -370,6 +371,7 @@ pub struct ExternalInterface<'gc> {
     callbacks: BTreeMap<String, Callback<'gc>>,
     #[collect(require_static)]
     fs_commands: Box<dyn FsCommandProvider>,
+    handles: Vec<Avm2Object<'gc>>,
 }
 
 impl<'gc> ExternalInterface<'gc> {
@@ -381,7 +383,22 @@ impl<'gc> ExternalInterface<'gc> {
             provider: provider.map(Rc::from),
             callbacks: Default::default(),
             fs_commands,
+            handles: Vec::new(),
         }
+    }
+
+    /// Keep an object a movie passed to the host so the host can call it later, the way a
+    /// GFx host holds the `GFx::Value` of each window; returns its stable handle.
+    pub fn hold(&mut self, object: Avm2Object<'gc>) -> usize {
+        if let Some(i) = self.handles.iter().position(|o| Avm2Object::ptr_eq(*o, object)) {
+            return i;
+        }
+        self.handles.push(object);
+        self.handles.len() - 1
+    }
+
+    pub fn handle(&self, index: usize) -> Option<Avm2Object<'gc>> {
+        self.handles.get(index).copied()
     }
 
     pub fn set_provider(&mut self, provider: Option<Box<dyn ExternalInterfaceProvider>>) {
@@ -423,4 +440,83 @@ impl<'gc> ExternalInterface<'gc> {
     pub fn invoke_fs_command(&self, command: &str, args: &str) -> bool {
         self.fs_commands.on_fs_command(command, args)
     }
+}
+
+/// Calls `method` on the object reached from the root clip through public properties
+/// named by `path` (e.g. `["frameMC"]`), the way a GFx host invokes `_root.frameMC.onShow`.
+pub fn call_path_method(
+    context: &mut UpdateContext<'_>,
+    path: &[&str],
+    method: &str,
+    args: impl IntoIterator<Item = Value>,
+) -> Option<Value> {
+    let root = context.stage.root_clip()?.object2()?;
+    let domain = context
+        .library
+        .library_for_movie(*context.root_swf)?
+        .avm2_domain();
+    let mut activation = Avm2Activation::from_domain(context, domain);
+    let mut target = Avm2Value::from(root);
+    for name in path {
+        let key = AvmString::new_utf8(activation.gc(), *name);
+        target = target.get_public_property(key, &mut activation).ok()?;
+        if matches!(target, Avm2Value::Null | Avm2Value::Undefined) {
+            return None;
+        }
+    }
+    let args: Vec<Avm2Value> = args.into_iter().map(|v| v.into_avm2(activation.context)).collect();
+    let name = AvmString::new_utf8(activation.gc(), method);
+    match target
+        .call_public_property(name, FunctionArgs::from_slice(&args), &mut activation)
+        .and_then(|v| Value::from_avm2(&mut activation, v))
+    {
+        Ok(v) => Some(v),
+        Err(err) => {
+            Avm2::uncaught_error(&mut activation, None, err, "Error in host call");
+            None
+        }
+    }
+}
+
+/// Calls `method` on an object the movie handed to the host through `ExternalInterface.call`
+/// (its `__handle` key), as NWindow calls `onMove`/`showWindow` on a window's value.
+pub fn call_handle_method(
+    context: &mut UpdateContext<'_>,
+    handle: usize,
+    method: &str,
+    args: impl IntoIterator<Item = Value>,
+) -> Option<Value> {
+    let object = context.external_interface.handle(handle)?;
+    let domain = context
+        .library
+        .library_for_movie(*context.root_swf)?
+        .avm2_domain();
+    let mut activation = Avm2Activation::from_domain(context, domain);
+    let args: Vec<Avm2Value> = args.into_iter().map(|v| v.into_avm2(activation.context)).collect();
+    let name = AvmString::new_utf8(activation.gc(), method);
+    match Avm2Value::from(object)
+        .call_public_property(name, FunctionArgs::from_slice(&args), &mut activation)
+        .and_then(|v| Value::from_avm2(&mut activation, v))
+    {
+        Ok(v) => Some(v),
+        Err(err) => {
+            Avm2::uncaught_error(&mut activation, None, err, "Error in host handle call");
+            None
+        }
+    }
+}
+
+/// Reads a public property of a held object (e.g. a window's `height` for its anchor).
+pub fn get_handle_property(context: &mut UpdateContext<'_>, handle: usize, name: &str) -> Option<Value> {
+    let object = context.external_interface.handle(handle)?;
+    let domain = context
+        .library
+        .library_for_movie(*context.root_swf)?
+        .avm2_domain();
+    let mut activation = Avm2Activation::from_domain(context, domain);
+    let key = AvmString::new_utf8(activation.gc(), name);
+    Avm2Value::from(object)
+        .get_public_property(key, &mut activation)
+        .and_then(|v| Value::from_avm2(&mut activation, v))
+        .ok()
 }

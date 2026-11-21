@@ -20,6 +20,7 @@ walkdir = { workspace = true }
 indicatif = { workspace = true }
 rayon = { workspace = true }
 anyhow = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 [features]
 avm2_debug = ["ruffle_core/avm2_debug"]

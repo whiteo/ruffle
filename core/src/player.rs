@@ -2498,6 +2498,30 @@ impl Player {
         })
     }
 
+    /// Invoke a method on an object under the root clip, as a GFx host does (`_root.frameMC.onMove`).
+    pub fn call_movie_method(
+        &mut self,
+        path: &[&str],
+        method: &str,
+        args: impl IntoIterator<Item = ExternalValue>,
+    ) -> Option<ExternalValue> {
+        self.mutate_with_update_context(|context| crate::external::call_path_method(context, path, method, args))
+    }
+
+    /// Invoke a method on an object the movie passed to the host (see `call_handle_method`).
+    pub fn call_handle_method(
+        &mut self,
+        handle: usize,
+        method: &str,
+        args: impl IntoIterator<Item = ExternalValue>,
+    ) -> Option<ExternalValue> {
+        self.mutate_with_update_context(|context| crate::external::call_handle_method(context, handle, method, args))
+    }
+
+    pub fn get_handle_property(&mut self, handle: usize, name: &str) -> Option<ExternalValue> {
+        self.mutate_with_update_context(|context| crate::external::get_handle_property(context, handle, name))
+    }
+
     pub fn spoofed_url(&self) -> Option<&str> {
         self.spoofed_url.as_deref()
     }

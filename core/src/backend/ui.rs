@@ -211,11 +211,20 @@ pub enum MouseCursor {
 }
 
 /// UiBackend that does nothing.
-pub struct NullUiBackend {}
+pub type DeviceFontLoader = Box<dyn Fn(&FontQuery, &mut dyn FnMut(FontDefinition))>;
+
+pub struct NullUiBackend {
+    fonts: Option<DeviceFontLoader>,
+}
 
 impl NullUiBackend {
     pub fn new() -> Self {
-        Self {}
+        Self { fonts: None }
+    }
+
+    /// A headless UI that answers device font requests through `fonts`.
+    pub fn with_fonts(fonts: DeviceFontLoader) -> Self {
+        Self { fonts: Some(fonts) }
     }
 }
 
@@ -245,7 +254,11 @@ impl UiBackend for NullUiBackend {
 
     fn display_unsupported_video(&self, _url: Url) {}
 
-    fn load_device_font(&self, _query: &FontQuery, _register: &mut dyn FnMut(FontDefinition)) {}
+    fn load_device_font(&self, query: &FontQuery, register: &mut dyn FnMut(FontDefinition)) {
+        if let Some(f) = &self.fonts {
+            f(query, register);
+        }
+    }
 
     fn sort_device_fonts(
         &self,

@@ -265,6 +265,10 @@ impl<'gc> EditText<'gc> {
         let default_format = TextFormat::from_swf_tag(swf_tag.clone(), swf_movie, context);
         let encoding = swf_movie.encoding();
         let text = swf_tag.initial_text().unwrap_or_default().decode(encoding);
+        let text = match crate::translator::translate(&text) {
+            Some(t) => std::borrow::Cow::Owned(t),
+            None => text,
+        };
 
         let mut text_spans = if swf_tag.is_html() {
             FormatSpans::from_html(
@@ -440,6 +444,8 @@ impl<'gc> EditText<'gc> {
     }
 
     pub fn set_text(self, text: &WStr, context: &mut UpdateContext<'gc>) {
+        let translated = crate::translator::translate(text);
+        let text = translated.as_deref().unwrap_or(text);
         let force_update = self.take_force_next_text_update();
 
         if self.text() == text && !force_update {
@@ -476,6 +482,8 @@ impl<'gc> EditText<'gc> {
     }
 
     pub fn set_html_text(self, text: &WStr, context: &mut UpdateContext<'gc>) {
+        let translated = crate::translator::translate(text);
+        let text = translated.as_deref().unwrap_or(text);
         let force_update = self.take_force_next_text_update();
 
         if self.html_text() == text && !force_update {

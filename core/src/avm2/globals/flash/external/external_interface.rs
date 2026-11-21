@@ -13,11 +13,22 @@ pub fn call<'gc>(
     let name = args.get_string(activation, 0);
     check_available(activation)?;
 
-    let external_args = args
-        .iter()
-        .skip(1)
-        .map(|arg| ExternalValue::from_avm2(activation, arg.to_owned()))
-        .collect::<Result<Vec<ExternalValue>, Error>>()?;
+    let mut external_args = Vec::new();
+    for arg in args.iter().skip(1) {
+        let mut v = ExternalValue::from_avm2(activation, arg.to_owned())?;
+        if let Value::Object(obj) = arg.to_owned()
+            && obj.as_array_storage().is_none()
+        {
+            let handle = activation.context.external_interface.hold(obj);
+            let mut map = match v {
+                ExternalValue::Object(m) => m,
+                _ => Default::default(),
+            };
+            map.insert("__handle".to_owned(), ExternalValue::Number(handle as f64));
+            v = ExternalValue::Object(map);
+        }
+        external_args.push(v);
+    }
 
     let result =
         ExternalInterface::call_method(activation.context, &name.to_utf8_lossy(), &external_args);

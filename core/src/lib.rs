@@ -45,6 +45,7 @@ mod streams;
 pub mod string;
 mod system_properties;
 pub mod tag_utils;
+pub mod translator;
 mod tessellation_cache;
 pub mod timer;
 mod types;
