@@ -834,6 +834,15 @@ impl<'gc> EditText<'gc> {
         }
     }
 
+    /// GFx `IsLineVisible` (`sub_100E8720`): the first visible line is drawn while its top fits,
+    /// every other line only while its bottom fits, with 1 px tolerance; no partial lines.
+    fn gfx_line_visible(self, line: &LayoutLine<'gc>, first: bool) -> bool {
+        let visible = self.0.bounds.get().height() - Self::GUTTER * 2 + Twips::new(20);
+        let shift = self.gfx_valign_offset() - self.0.vertical_scroll_offset();
+        let edge = if first { line.bounds().offset_y() } else { line.bounds().extent_y() };
+        edge + shift <= visible
+    }
+
     pub fn gfx_valign(self) -> GfxVAlign {
         self.0.gfx_valign.get()
     }
@@ -1185,7 +1194,11 @@ impl<'gc> EditText<'gc> {
     {
         // Skip lines that are off-screen.
         let lines_to_skip = self.scroll().saturating_sub(1);
-        for line in self.0.layout.borrow().lines().iter().skip(lines_to_skip) {
+        let gfx = crate::gfx_compat::enabled();
+        for (i, line) in self.0.layout.borrow().lines().iter().skip(lines_to_skip).enumerate() {
+            if gfx && !self.gfx_line_visible(line, i == 0) {
+                break;
+            }
             f(context, line);
         }
     }
@@ -1282,6 +1295,30 @@ impl<'gc> EditText<'gc> {
         }
     }
 
+    /// GFx readability text (OptRead, set by CSMTextSettings / antiAliasType advanced) rounds the
+    /// baseline to whole screen pixels (`sub_100ED260`); pen x stays fractional for the narrow
+    /// glyphs GFx stretch-rasterizes. Applied to every field in GFx mode: all L2 fields carry CSM.
+    fn gfx_snapped_box_y(
+        self,
+        context: &RenderContext<'_, 'gc>,
+        lbox: &LayoutBox<'gc>,
+        origin: Position<Twips>,
+    ) -> Twips {
+        let Some((_, _, font, params)) = lbox.as_renderable_text(self.0.text_spans.borrow().displayed_text())
+        else {
+            return origin.y();
+        };
+        let m = context.transform_stack.transform().matrix;
+        if m.b != 0.0 || m.c != 0.0 || m.d <= 0.0 {
+            return origin.y();
+        }
+        let baseline = origin.y() + font.metrics().ascent(params.height());
+        let screen = m * Point::new(origin.x(), baseline);
+        let px = screen.y.to_pixels();
+        let delta = (px.round() - px) / m.d as f64;
+        origin.y() + Twips::from_pixels(delta)
+    }
+
     /// Render a layout box, plus its children.
     fn render_layout_box(
         self,
@@ -1305,8 +1342,13 @@ impl<'gc> EditText<'gc> {
             return;
         }
 
+        let origin_y = if crate::gfx_compat::enabled() {
+            self.gfx_snapped_box_y(context, lbox, origin)
+        } else {
+            origin.y()
+        };
         context.transform_stack.push(&Transform {
-            matrix: Matrix::translate(origin.x(), origin.y()),
+            matrix: Matrix::translate(origin.x(), origin_y),
             ..Default::default()
         });
 
