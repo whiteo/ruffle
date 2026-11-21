@@ -39,3 +39,55 @@ pub struct GfxState {
 pub fn extensions_active(state: &GfxState) -> bool {
     ENABLED.load(Ordering::Relaxed) && state.extensions
 }
+
+/// Filters as GFx applies them to text (TextField::SetFilters `sub_10068890` never builds a filter
+/// render target; `sub_100DA6A0` loads them into the glyph path): Blur blurs the glyphs; of
+/// DropShadow/Glow one shadow is kept, a later one replacing an earlier with colour 0 or distance
+/// 0; inner is dropped (drawn outer), BlurY is BlurX (`sub_100E8480`), quality is ignored. The
+/// glyph blur is a Gaussian with sigma = blur/2 (`sub_100C0E90`), which three box passes of width
+/// `blur` match; other filter types are ignored.
+pub fn text_filters(filters: &[ruffle_render::filters::Filter]) -> Box<[ruffle_render::filters::Filter]> {
+    use ruffle_render::filters::Filter;
+    use swf::{DropShadowFilter, DropShadowFilterFlags, Fixed16, GlowFilterFlags};
+    let mut out = Vec::with_capacity(2);
+    let mut shadow: Option<DropShadowFilter> = None;
+    for f in filters {
+        let candidate = match f {
+            Filter::BlurFilter(b) => {
+                out.push(Filter::BlurFilter(b.clone()));
+                continue;
+            }
+            Filter::DropShadowFilter(d) => {
+                let keep = d.flags & (DropShadowFilterFlags::KNOCKOUT | DropShadowFilterFlags::COMPOSITE_SOURCE);
+                DropShadowFilter { blur_y: d.blur_x, flags: keep, ..d.clone() }
+            }
+            Filter::GlowFilter(g) => {
+                let mut flags = DropShadowFilterFlags::empty();
+                flags.set(DropShadowFilterFlags::KNOCKOUT, g.flags.contains(GlowFilterFlags::KNOCKOUT));
+                flags.set(DropShadowFilterFlags::COMPOSITE_SOURCE, g.flags.contains(GlowFilterFlags::COMPOSITE_SOURCE));
+                DropShadowFilter {
+                    color: g.color,
+                    blur_x: g.blur_x,
+                    blur_y: g.blur_x,
+                    angle: Fixed16::from_f64(std::f64::consts::FRAC_PI_4),
+                    distance: Fixed16::ZERO,
+                    strength: g.strength,
+                    flags,
+                }
+            }
+            _ => continue,
+        };
+        let replace = match &shadow {
+            None => true,
+            Some(s) => s.color == swf::Color::from_rgba(0) || s.distance == Fixed16::ZERO,
+        };
+        if replace {
+            shadow = Some(candidate);
+        }
+    }
+    if let Some(mut s) = shadow {
+        s.flags |= DropShadowFilterFlags::from_bits_retain(3);
+        out.push(Filter::DropShadowFilter(s));
+    }
+    out.into_boxed_slice()
+}

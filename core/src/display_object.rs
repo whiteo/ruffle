@@ -1880,6 +1880,12 @@ pub trait TDisplayObject<'gc>:
     }
 
     fn set_filters(self, filters: Box<[Filter]>) {
+        let is_text = matches!(self.into(), DisplayObject::EditText(_) | DisplayObject::Text(_));
+        let filters = if is_text && crate::gfx_compat::enabled() {
+            crate::gfx_compat::text_filters(&filters)
+        } else {
+            filters
+        };
         if self.base().set_filters(filters) {
             self.invalidate_cached_bitmap();
         }
