@@ -200,7 +200,16 @@ pub struct EditTextData<'gc> {
     /// `TextFieldEx.setVerticalAlign` (Scaleform GFx DocView flags bits 2-3).
     #[collect(require_static)]
     gfx_valign: Cell<GfxVAlign>,
+
+    /// GFx draws the caret over the field's filters: while the field renders into its own cache the
+    /// caret is kept here (top and bottom in cache pixels, twips; colour) instead of drawn.
+    #[collect(require_static)]
+    caret_overlay: Cell<Option<CaretOverlay>>,
+    caret_outside: Cell<bool>,
 }
+
+/// Caret top and bottom (twips, cache pixels) and colour.
+type CaretOverlay = (Point<Twips>, Point<Twips>, Color);
 
 /// A GFx translator without `Cap_ReceiveHtml` gets an HTML field's plain text, trailing newlines
 /// stripped (L2's L2GFxTranslator::GetCaps = 2, `Cap_StripTrailingNewLines`), and the result
@@ -372,6 +381,8 @@ impl<'gc> EditText<'gc> {
                 autosize_lazy_bounds: Cell::new(None),
                 autosize: Cell::new(autosize),
                 gfx_valign: Cell::new(GfxVAlign::None),
+                caret_overlay: Cell::new(None),
+                caret_outside: Cell::new(false),
                 variable: Lock::new(variable),
                 bound_display_object: Lock::new(None),
                 class: Lock::new(None),
@@ -1474,6 +1485,13 @@ impl<'gc> EditText<'gc> {
         color: Color,
         render_state: &mut EditTextRenderState,
     ) {
+        if self.0.caret_outside.get() {
+            let m = context.transform_stack.transform().matrix;
+            let top = m * Point::new(x, Twips::ZERO);
+            let bottom = m * Point::new(x, height);
+            self.0.caret_overlay.set(Some((top, bottom, color)));
+            return;
+        }
         let mut caret = context.transform_stack.transform().matrix
             * Matrix::create_box_with_rotation(
                 1.0,
@@ -1658,6 +1676,34 @@ impl<'gc> EditText<'gc> {
                 let to = self.find_next_line_boundary(position);
                 TextSelection::for_range(from, to)
             }
+        }
+    }
+
+    /// Keep the caret out of this field's own cache (see `caret_overlay`).
+    pub fn set_caret_outside(self, outside: bool) {
+        self.0.caret_outside.set(outside);
+    }
+
+    /// The caret kept out of the cache, drawn after the cached bitmap placed at `origin` (twips):
+    /// a 1 px wide box, unsnapped, its edge coverage split between two columns as GFx EdgeAA
+    /// does (NWindow `sub_100D79D0` -> `sub_100EA640`).
+    pub fn render_caret_overlay(self, context: &mut RenderContext<'_, 'gc>, origin: Point<Twips>, color_transform: &ColorTransform) {
+        let Some((top, bottom, color)) = self.0.caret_overlay.get() else {
+            return;
+        };
+        let color = color_transform * color;
+        let x = (top.x + origin.x).to_pixels();
+        let y0 = (top.y + origin.y).to_pixels().round();
+        let y1 = (bottom.y + origin.y).to_pixels().round();
+        let column = x.floor();
+        let right = x - column;
+        for (cx, coverage) in [(column, 1.0 - right), (column + 1.0, right)] {
+            if coverage <= 0.0 {
+                continue;
+            }
+            let alpha = (f64::from(color.a) * coverage).round() as u8;
+            let rect = Matrix::create_box(1.0, (y1 - y0) as f32, Twips::from_pixels(cx), Twips::from_pixels(y0));
+            context.commands.draw_rect(Color { a: alpha, ..color }, rect);
         }
     }
 
@@ -2821,6 +2867,7 @@ impl<'gc> TDisplayObject<'gc> for EditText<'gc> {
 
     fn render_self(self, context: &mut RenderContext<'_, 'gc>) {
         self.apply_autosize_bounds();
+        self.0.caret_overlay.set(None);
 
         if !context.is_offscreen
             && !self
@@ -2904,6 +2951,13 @@ impl<'gc> TDisplayObject<'gc> for EditText<'gc> {
         );
 
         context.transform_stack.pop();
+
+        if let Some((top, bottom, color)) = self.0.caret_overlay.get() {
+            // GFx clamps the caret's bottom to the text area (`sub_100D79D0`, view rect minus gutter).
+            let local = self.0.bounds.get().y_max - Self::GUTTER;
+            let limit = (context.transform_stack.transform().matrix * Point::new(Twips::ZERO, local)).y;
+            self.0.caret_overlay.set(Some((top, Point::new(bottom.x, bottom.y.min(limit)), color)));
+        }
 
         context.commands.deactivate_mask();
         context.commands.draw_rect(

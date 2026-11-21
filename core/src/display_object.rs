@@ -1106,7 +1106,14 @@ pub fn render_base<'gc>(
                 use_bitmap_cache: true,
                 stage: context.stage,
             };
+            let caret_outside = crate::gfx_compat::enabled().then(|| this.as_edit_text()).flatten();
+            if let Some(text) = caret_outside {
+                text.set_caret_outside(true);
+            }
             this.render_self(&mut offscreen_context);
+            if let Some(text) = caret_outside {
+                text.set_caret_outside(false);
+            }
             offscreen_context.cache_draws.push(BitmapCacheEntry {
                 handle: cache_info.bitmap.handle.clone(),
                 commands: offscreen_context.commands,
@@ -1136,7 +1143,17 @@ pub fn render_base<'gc>(
                     true,
                     PixelSnapping::Always, // cacheAsBitmap forces pixel snapping
                     region,
-                )
+                );
+                if crate::gfx_compat::enabled()
+                    && let Some(text) = this.as_edit_text()
+                {
+                    let m = context.transform_stack.transform().matrix;
+                    let origin = Point::new(
+                        Twips::from_pixels((m.tx + offset_x).to_pixels().round()),
+                        Twips::from_pixels((m.ty + offset_y).to_pixels().round()),
+                    );
+                    text.render_caret_overlay(context, origin, &cache_info.base_transform.color_transform);
+                }
             },
             &options,
         );
