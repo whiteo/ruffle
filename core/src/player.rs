@@ -2545,6 +2545,10 @@ impl Player {
         self.mutate_with_update_context(|context| crate::external::get_handle_property(context, handle, name))
     }
 
+    pub fn get_handle_member(&mut self, handle: usize, name: &str) -> Option<usize> {
+        self.mutate_with_update_context(|context| crate::external::get_handle_member(context, handle, name))
+    }
+
     pub fn spoofed_url(&self) -> Option<&str> {
         self.spoofed_url.as_deref()
     }

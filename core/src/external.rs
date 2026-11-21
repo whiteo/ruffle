@@ -520,3 +520,19 @@ pub fn get_handle_property(context: &mut UpdateContext<'_>, handle: usize, name:
         .and_then(|v| Value::from_avm2(&mut activation, v))
         .ok()
 }
+
+/// A member object of a held object, held in turn (a GFx host's `GetMember` on a `GFx::Value`).
+pub fn get_handle_member(context: &mut UpdateContext<'_>, handle: usize, name: &str) -> Option<usize> {
+    let object = context.external_interface.handle(handle)?;
+    let domain = context
+        .library
+        .library_for_movie(*context.root_swf)?
+        .avm2_domain();
+    let mut activation = Avm2Activation::from_domain(context, domain);
+    let key = AvmString::new_utf8(activation.gc(), name);
+    let member = Avm2Value::from(object)
+        .get_public_property(key, &mut activation)
+        .ok()?
+        .as_object()?;
+    Some(activation.context.external_interface.hold(member))
+}
