@@ -83,31 +83,66 @@ fn to_view(context: &UpdateContext<'_>, r: Rectangle<Twips>) -> [f64; 4] {
     [a.x.to_pixels(), a.y.to_pixels(), b.x.to_pixels(), b.y.to_pixels()]
 }
 
-/// The object under a viewport pixel: the deepest one of a non-`flash.*` class (a component such as a
-/// button or a text input), or with `leaf` the deepest visible shape itself.
+fn component<'gc>(context: &UpdateContext<'gc>, obj: DisplayObject<'gc>) -> bool {
+    let class = class_of(obj, context);
+    !class.is_empty() && !class.starts_with("flash.")
+}
+
+/// Every chain of objects from the stage down to a hit leaf, topmost leaf first.
+fn hits<'gc>(context: &mut UpdateContext<'gc>, obj: DisplayObject<'gc>, point: Point<Twips>, chain: &mut Vec<DisplayObject<'gc>>, out: &mut Vec<Vec<DisplayObject<'gc>>>) {
+    let Some(c) = obj.as_container() else { return };
+    let options = HitTestOptions::SKIP_INVISIBLE | HitTestOptions::SKIP_MASK;
+    let kids: Vec<DisplayObject<'gc>> = c.iter_render_list().collect();
+    for k in kids.into_iter().rev() {
+        if k.clip_depth() != 0 || k.maskee().is_some() || !k.hit_test_shape(context, point, options) {
+            continue;
+        }
+        chain.push(k);
+        let before = out.len();
+        hits(context, k, point, chain, out);
+        if out.len() == before {
+            out.push(chain.clone());
+        }
+        chain.pop();
+    }
+}
+
+/// The object under a viewport pixel: the deepest component (a non-`flash.*` class such as a button or a
+/// text input) among everything hit there, so a caption or an empty text field lying over a text input
+/// does not hand the pick to the panel holding both; with `leaf` the topmost hit shape itself.
 pub fn pick(context: &mut UpdateContext<'_>, x: f64, y: f64, leaf: bool) -> Option<Vec<String>> {
     let point = context.stage.inverse_view_matrix() * Point::from_pixels(x, y);
-    let options = HitTestOptions::SKIP_INVISIBLE | HitTestOptions::SKIP_MASK;
-    let mut chain = Vec::new();
-    let mut cur: DisplayObject<'_> = context.stage.into();
-    while let Some(c) = cur.as_container() {
-        let kids: Vec<DisplayObject<'_>> = c.iter_render_list().collect();
-        let hit = kids.into_iter().rev().find(|k| k.clip_depth() == 0 && k.maskee().is_none() && k.hit_test_shape(context, point, options));
-        let Some(hit) = hit else { break };
-        chain.push(hit);
-        cur = hit;
-    }
-    let last = *chain.last()?;
+    let mut out = Vec::new();
+    hits(context, context.stage.into(), point, &mut Vec::new(), &mut out);
+    let top = *out.first()?.last()?;
     let chosen = if leaf {
-        last
+        top
     } else {
-        chain.iter().rev().copied().find(|o| {
-            let class = class_of(*o, context);
-            !class.is_empty() && !class.starts_with("flash.")
-        })
-        .unwrap_or(last)
+        let mut best: Option<(usize, DisplayObject<'_>)> = None;
+        for chain in &out {
+            if let Some(i) = chain.iter().rposition(|o| component(context, *o))
+                && best.is_none_or(|b| i > b.0)
+            {
+                best = Some((i, chain[i]));
+            }
+        }
+        best.map_or(top, |b| b.1)
     };
     Some(path_of(context, chosen))
+}
+
+/// What the object shows: like the script bounds, but hidden children and masks are left out.
+fn shown_bounds(obj: DisplayObject<'_>, matrix: &Matrix) -> Rectangle<Twips> {
+    if let Some(r) = obj.scroll_rect() {
+        return *matrix * Rectangle { x_min: Twips::ZERO, y_min: Twips::ZERO, x_max: r.width(), y_max: r.height() };
+    }
+    let mut bounds = *matrix * obj.self_bounds(BoundsMode::Engine);
+    if let Some(c) = obj.as_container() {
+        for k in c.iter_render_list().filter(|k| k.visible() && k.clip_depth() == 0) {
+            bounds = bounds.union(&shown_bounds(k, &(*matrix * k.base().matrix())));
+        }
+    }
+    bounds
 }
 
 pub fn children(context: &mut UpdateContext<'_>, path: &[String]) -> Vec<Node> {
@@ -131,13 +166,13 @@ fn avm2<'gc, R>(context: &mut UpdateContext<'gc>, f: impl FnOnce(&mut Avm2Activa
 
 pub fn bounds(context: &mut UpdateContext<'_>, path: &[String]) -> Option<[f64; 4]> {
     let obj = resolve(context, path)?;
-    Some(to_view(context, obj.world_bounds(BoundsMode::Engine)))
+    Some(to_view(context, shown_bounds(obj, &obj.local_to_global_matrix_without_own_scroll_rect())))
 }
 
 pub fn info(context: &mut UpdateContext<'_>, path: &[String]) -> Option<Info> {
     let obj = resolve(context, path)?;
     let class = class_of(obj, context);
-    let bounds = to_view(context, obj.world_bounds(BoundsMode::Engine));
+    let bounds = to_view(context, shown_bounds(obj, &obj.local_to_global_matrix_without_own_scroll_rect()));
     let target = Avm2Value::from(obj.object2()?);
     let props = avm2(context, |activation| {
         let mut out = Vec::new();
