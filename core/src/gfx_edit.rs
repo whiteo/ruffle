@@ -121,6 +121,11 @@ fn avm2<'gc, R>(context: &mut UpdateContext<'gc>, f: impl FnOnce(&mut Avm2Activa
     f(&mut activation)
 }
 
+pub fn bounds(context: &mut UpdateContext<'_>, path: &[String]) -> Option<[f64; 4]> {
+    let obj = resolve(context, path)?;
+    Some(to_view(context, obj.world_bounds(BoundsMode::Engine)))
+}
+
 pub fn info(context: &mut UpdateContext<'_>, path: &[String]) -> Option<Info> {
     let obj = resolve(context, path)?;
     let class = class_of(obj, context);

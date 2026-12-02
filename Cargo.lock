@@ -1642,6 +1642,7 @@ dependencies = [
  "rayon",
  "ruffle_core",
  "ruffle_render_wgpu",
+ "tracing-subscriber",
  "walkdir",
 ]
 

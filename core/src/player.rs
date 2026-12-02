@@ -2530,6 +2530,10 @@ impl Player {
         self.mutate_with_update_context(|context| crate::gfx_edit::children(context, path))
     }
 
+    pub fn edit_bounds(&mut self, path: &[String]) -> Option<[f64; 4]> {
+        self.mutate_with_update_context(|context| crate::gfx_edit::bounds(context, path))
+    }
+
     pub fn edit_info(&mut self, path: &[String]) -> Option<crate::gfx_edit::Info> {
         self.mutate_with_update_context(|context| crate::gfx_edit::info(context, path))
     }
