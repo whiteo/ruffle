@@ -1,6 +1,7 @@
 //! Editor access to a running movie's display list (L2ReXDat): pick by point, inspect, move, remove and
-//! copy objects addressed by path from the stage (GFx hosts load each window movie onto it). A path segment is the instance name when it is
-//! explicit and unique among its siblings, else `#<render index>`.
+//! copy objects addressed by path from the stage (GFx hosts load each window movie onto it). A path
+//! segment is the instance name when it is explicit and unique among its siblings, else `@<class>` when
+//! the class is, else `#<render index>`.
 
 use crate::avm2::activation::Activation as Avm2Activation;
 use crate::avm2::{FunctionArgs, TObject as _, Value as Avm2Value};
@@ -30,7 +31,7 @@ fn class_of<'gc>(obj: DisplayObject<'gc>, context: &UpdateContext<'gc>) -> Strin
     obj.object2().map(|o| crate::avm2::Object::from(o).instance_of_class_name(context.gc()).to_string()).unwrap_or_default()
 }
 
-fn segment<'gc>(obj: DisplayObject<'gc>) -> String {
+fn segment<'gc>(context: &UpdateContext<'gc>, obj: DisplayObject<'gc>) -> String {
     let Some(parent) = obj.parent().and_then(|p| p.as_container()) else { return String::new() };
     let name = obj.name().filter(|_| obj.has_explicit_name());
     if let Some(name) = name {
@@ -38,6 +39,10 @@ fn segment<'gc>(obj: DisplayObject<'gc>) -> String {
         if same == 1 {
             return name.to_string();
         }
+    }
+    let class = class_of(obj, context);
+    if !class.is_empty() && parent.iter_render_list().filter(|c| class_of(*c, context) == class).count() == 1 {
+        return format!("@{class}");
     }
     let index = parent.iter_render_list().position(|c| DisplayObject::ptr_eq(c, obj)).unwrap_or(0);
     format!("#{index}")
@@ -49,7 +54,7 @@ fn path_of<'gc>(context: &UpdateContext<'gc>, obj: DisplayObject<'gc>) -> Vec<St
     let mut cur = obj;
     while !DisplayObject::ptr_eq(stage, cur) {
         let Some(parent) = cur.parent() else { break };
-        out.push(segment(cur));
+        out.push(segment(context, cur));
         cur = parent;
     }
     out.reverse();
@@ -60,9 +65,12 @@ fn resolve<'gc>(context: &UpdateContext<'gc>, path: &[String]) -> Option<Display
     let mut cur: DisplayObject<'gc> = context.stage.into();
     for seg in path {
         let c = cur.as_container()?;
-        cur = match seg.strip_prefix('#') {
-            Some(i) => c.child_by_index(i.parse().ok()?)?,
-            None => c.iter_render_list().find(|k| k.has_explicit_name() && k.name().is_some_and(|n| n.to_string() == *seg))?,
+        cur = if let Some(i) = seg.strip_prefix('#') {
+            c.child_by_index(i.parse().ok()?)?
+        } else if let Some(class) = seg.strip_prefix('@') {
+            c.iter_render_list().find(|k| class_of(*k, context) == class)?
+        } else {
+            c.iter_render_list().find(|k| k.has_explicit_name() && k.name().is_some_and(|n| n.to_string() == *seg))?
         };
     }
     Some(cur)
@@ -107,7 +115,7 @@ pub fn children(context: &mut UpdateContext<'_>, path: &[String]) -> Vec<Node> {
     let kids: Vec<DisplayObject<'_>> = c.iter_render_list().collect();
     kids.into_iter()
         .map(|k| Node {
-            segment: segment(k),
+            segment: segment(context, k),
             class: class_of(k, context),
             children: k.as_container().map_or(0, |c| c.num_children()),
             visible: k.visible(),
@@ -208,9 +216,9 @@ pub fn duplicate(context: &mut UpdateContext<'_>, path: &[String], offset: f64) 
             }
             let _ = copy.set_public_property(key, v, activation);
         }
-        let key = AvmString::new_utf8(activation.gc(), "name");
-        let _ = copy.set_public_property(key, AvmString::new_utf8(activation.gc(), &name).into(), activation);
         copy.as_object()?.as_display_object()
     })?;
+    made.set_name(context.gc(), AvmString::new_utf8(context.gc(), &name));
+    made.set_has_explicit_name(true);
     Some(path_of(context, made))
 }
