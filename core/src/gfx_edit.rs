@@ -1,5 +1,5 @@
 //! Editor access to a running movie's display list (L2ReXDat): pick by point, inspect, move, remove and
-//! copy objects addressed by path from the root clip. A path segment is the instance name when it is
+//! copy objects addressed by path from the stage (GFx hosts load each window movie onto it). A path segment is the instance name when it is
 //! explicit and unique among its siblings, else `#<render index>`.
 
 use crate::avm2::activation::Activation as Avm2Activation;
@@ -44,10 +44,10 @@ fn segment<'gc>(obj: DisplayObject<'gc>) -> String {
 }
 
 fn path_of<'gc>(context: &UpdateContext<'gc>, obj: DisplayObject<'gc>) -> Vec<String> {
-    let root = context.stage.root_clip();
+    let stage: DisplayObject<'gc> = context.stage.into();
     let mut out = Vec::new();
     let mut cur = obj;
-    while root.is_none_or(|r| !DisplayObject::ptr_eq(r, cur)) {
+    while !DisplayObject::ptr_eq(stage, cur) {
         let Some(parent) = cur.parent() else { break };
         out.push(segment(cur));
         cur = parent;
@@ -57,7 +57,7 @@ fn path_of<'gc>(context: &UpdateContext<'gc>, obj: DisplayObject<'gc>) -> Vec<St
 }
 
 fn resolve<'gc>(context: &UpdateContext<'gc>, path: &[String]) -> Option<DisplayObject<'gc>> {
-    let mut cur = context.stage.root_clip()?;
+    let mut cur: DisplayObject<'gc> = context.stage.into();
     for seg in path {
         let c = cur.as_container()?;
         cur = match seg.strip_prefix('#') {
@@ -81,7 +81,7 @@ pub fn pick(context: &mut UpdateContext<'_>, x: f64, y: f64, leaf: bool) -> Opti
     let point = context.stage.inverse_view_matrix() * Point::from_pixels(x, y);
     let options = HitTestOptions::SKIP_INVISIBLE | HitTestOptions::SKIP_MASK;
     let mut chain = Vec::new();
-    let mut cur = context.stage.root_clip()?;
+    let mut cur: DisplayObject<'_> = context.stage.into();
     while let Some(c) = cur.as_container() {
         let kids: Vec<DisplayObject<'_>> = c.iter_render_list().collect();
         let hit = kids.into_iter().rev().find(|k| k.clip_depth() == 0 && k.maskee().is_none() && k.hit_test_shape(context, point, options));
