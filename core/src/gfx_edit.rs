@@ -88,19 +88,39 @@ fn component<'gc>(context: &UpdateContext<'gc>, obj: DisplayObject<'gc>) -> bool
     !class.is_empty() && !class.starts_with("flash.")
 }
 
+/// Whether the object's own content leaves a pixel: not a fully transparent shape (a hit area) nor an
+/// empty text field without border or background.
+fn paints_self(obj: DisplayObject<'_>) -> bool {
+    if let DisplayObject::Graphic(g) = obj {
+        return g.paints();
+    }
+    if let Some(t) = obj.as_edit_text() {
+        return t.has_border() || t.has_background() || t.text().iter().any(|c| !matches!(c, 0x20 | 0x09 | 0x0a | 0x0d | 0xa0));
+    }
+    if let Some(m) = obj.as_movie_clip() {
+        return m.drawing().is_some_and(|d| d.paints());
+    }
+    obj.as_container().is_none()
+}
+
+fn seen(obj: DisplayObject<'_>) -> bool {
+    obj.visible() && obj.alpha() > 0.0 && obj.clip_depth() == 0
+}
+
 /// Every chain of objects from the stage down to a hit leaf, topmost leaf first.
 fn hits<'gc>(context: &mut UpdateContext<'gc>, obj: DisplayObject<'gc>, point: Point<Twips>, chain: &mut Vec<DisplayObject<'gc>>, out: &mut Vec<Vec<DisplayObject<'gc>>>) {
     let Some(c) = obj.as_container() else { return };
     let options = HitTestOptions::SKIP_INVISIBLE | HitTestOptions::SKIP_MASK;
     let kids: Vec<DisplayObject<'gc>> = c.iter_render_list().collect();
     for k in kids.into_iter().rev() {
-        if k.clip_depth() != 0 || k.maskee().is_some() || !k.hit_test_shape(context, point, options) {
+        if !seen(k) || k.maskee().is_some() || !k.hit_test_shape(context, point, options) {
             continue;
         }
         chain.push(k);
         let before = out.len();
         hits(context, k, point, chain, out);
-        if out.len() == before {
+        let clear = matches!(k, DisplayObject::Graphic(g) if g.alpha_at(context, point).is_some_and(|a| a < crate::drawing::SEEN_ALPHA));
+        if out.len() == before && paints_self(k) && !clear {
             out.push(chain.clone());
         }
         chain.pop();
@@ -131,14 +151,15 @@ pub fn pick(context: &mut UpdateContext<'_>, x: f64, y: f64, leaf: bool) -> Opti
     Some(path_of(context, chosen))
 }
 
-/// What the object shows: like the script bounds, but hidden children and masks are left out.
+/// What the object shows: hidden or transparent children, masks, transparent shapes (hit areas) and empty
+/// text fields are left out; Flash `getBounds` counts them all.
 fn shown_bounds(obj: DisplayObject<'_>, matrix: &Matrix) -> Rectangle<Twips> {
     if let Some(r) = obj.scroll_rect() {
         return *matrix * Rectangle { x_min: Twips::ZERO, y_min: Twips::ZERO, x_max: r.width(), y_max: r.height() };
     }
-    let mut bounds = *matrix * obj.self_bounds(BoundsMode::Engine);
+    let mut bounds = if paints_self(obj) { *matrix * obj.self_bounds(BoundsMode::Engine) } else { Rectangle::INVALID };
     if let Some(c) = obj.as_container() {
-        for k in c.iter_render_list().filter(|k| k.visible() && k.clip_depth() == 0) {
+        for k in c.iter_render_list().filter(|k| seen(*k)) {
             bounds = bounds.union(&shown_bounds(k, &(*matrix * k.base().matrix())));
         }
     }
@@ -210,6 +231,24 @@ pub fn local_delta(context: &mut UpdateContext<'_>, path: &[String], from: (f64,
     let a = parent.global_to_local(inv * Point::from_pixels(from.0, from.1))?;
     let b = parent.global_to_local(inv * Point::from_pixels(to.0, to.1))?;
     Some(((b.x - a.x).to_pixels(), (b.y - a.y).to_pixels()))
+}
+
+/// Plain siblings (no component class: captions, overlays) lying inside the object's box: the movie
+/// draws a text input's caption as a separate text field over it, so they move with it.
+pub fn attached(context: &mut UpdateContext<'_>, path: &[String]) -> Vec<Vec<String>> {
+    let Some(obj) = resolve(context, path) else { return Vec::new() };
+    let Some(parent) = obj.parent().and_then(|p| p.as_container()) else { return Vec::new() };
+    let boxed = |o: DisplayObject<'_>| o.bounds_with_transform(&o.base().matrix(), BoundsMode::Script);
+    let outer = boxed(obj);
+    let slack = Twips::from_pixels(2.0);
+    let kids: Vec<DisplayObject<'_>> = parent.iter_render_list().filter(|k| !DisplayObject::ptr_eq(*k, obj) && !component(context, *k)).collect();
+    kids.into_iter()
+        .filter(|k| {
+            let b = boxed(*k);
+            b.is_valid() && b.x_min >= outer.x_min - slack && b.y_min >= outer.y_min - slack && b.x_max <= outer.x_max + slack && b.y_max <= outer.y_max + slack
+        })
+        .map(|k| path_of(context, k))
+        .collect()
 }
 
 pub fn remove(context: &mut UpdateContext<'_>, path: &[String]) -> bool {

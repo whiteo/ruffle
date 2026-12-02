@@ -2546,6 +2546,10 @@ impl Player {
         self.mutate_with_update_context(|context| crate::gfx_edit::local_delta(context, path, from, to))
     }
 
+    pub fn edit_attached(&mut self, path: &[String]) -> Vec<Vec<String>> {
+        self.mutate_with_update_context(|context| crate::gfx_edit::attached(context, path))
+    }
+
     pub fn edit_remove(&mut self, path: &[String]) -> bool {
         self.mutate_with_update_context(|context| crate::gfx_edit::remove(context, path))
     }

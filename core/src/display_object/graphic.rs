@@ -128,6 +128,49 @@ impl<'gc> Graphic<'gc> {
         Self(Gc::new(mc, (*self.0).clone()))
     }
 
+    /// Whether the shape leaves any pixel (editor outlines skip invisible hit shapes).
+    pub fn paints(self) -> bool {
+        if let Some(drawing) = self.0.drawing.get() {
+            return drawing.borrow().paints();
+        }
+        let shape = &self.0.shared.get().shape;
+        let styles = |s: &swf::ShapeStyles| s.fill_styles.iter().any(crate::drawing::fill_paints) || s.line_styles.iter().any(|l| crate::drawing::fill_paints(l.fill_style()));
+        styles(&shape.styles)
+            || shape.shape.iter().any(|r| matches!(r, swf::ShapeRecord::StyleChange(c) if c.new_styles.as_ref().is_some_and(styles)))
+    }
+
+    /// The highest alpha any of the shape's fills has at a stage point (bitmap fills sampled, a bitmap
+    /// missing from the library draws nothing); `None` when unknown: drawn shapes, visible lines.
+    pub fn alpha_at(self, context: &UpdateContext<'gc>, global: Point<Twips>) -> Option<u8> {
+        if self.0.drawing.get().is_some() {
+            return None;
+        }
+        let shape = &self.0.shared.get().shape;
+        let mut styles = vec![&shape.styles];
+        styles.extend(shape.shape.iter().filter_map(|r| match r {
+            swf::ShapeRecord::StyleChange(c) => c.new_styles.as_ref(),
+            _ => None,
+        }));
+        if styles.iter().any(|s| s.line_styles.iter().any(|l| crate::drawing::fill_paints(l.fill_style()))) {
+            return None;
+        }
+        let local = self.global_to_local(global)?;
+        let library = context.library.library_for_movie(self.movie());
+        let mut most = 0u8;
+        for fill in styles.iter().flat_map(|s| s.fill_styles.iter()) {
+            let a = match fill {
+                swf::FillStyle::Bitmap { id, matrix, is_repeating, .. } => match library.and_then(|l| l.character_by_id(*id)) {
+                    Some(crate::character::Character::Bitmap(b)) => bitmap_alpha(&b.compressed().decode().ok()?, matrix, *is_repeating, local)?,
+                    None => 0,
+                    Some(_) => return None,
+                },
+                _ => crate::drawing::fill_alpha_at(fill, local),
+            };
+            most = most.max(a);
+        }
+        Some(most)
+    }
+
     pub fn drawing_mut(&self) -> RefMut<'_, Drawing> {
         self.0.drawing.get_or_init(Default::default).borrow_mut()
     }
@@ -404,4 +447,18 @@ struct GraphicShared<'gc> {
 
     #[collect(require_static)]
     scaled_handle: RefCell<TessellationCache>,
+}
+
+fn bitmap_alpha(bitmap: &ruffle_render::bitmap::Bitmap<'_>, matrix: &swf::Matrix, repeat: bool, local: Point<Twips>) -> Option<u8> {
+    if bitmap.format() != ruffle_render::bitmap::BitmapFormat::Rgba {
+        return Some(255);
+    }
+    let (w, h) = (i64::from(bitmap.width()), i64::from(bitmap.height()));
+    if w == 0 || h == 0 {
+        return Some(0);
+    }
+    let p = ruffle_render::matrix::Matrix::from(*matrix).inverse()? * local;
+    let (x, y) = (i64::from(p.x.get()), i64::from(p.y.get()));
+    let (x, y) = if repeat { (x.rem_euclid(w), y.rem_euclid(h)) } else { (x.clamp(0, w - 1), y.clamp(0, h - 1)) };
+    bitmap.data().get(((y * w + x) * 4 + 3) as usize).copied()
 }

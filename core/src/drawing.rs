@@ -25,6 +25,60 @@ pub struct Drawing {
     is_empty: bool,
 }
 
+/// Alpha below which a fill counts as not seen (editor picking and outlines).
+pub const SEEN_ALPHA: u8 = 8;
+
+/// The fill's alpha at a point of the shape's space (gradients clamp past their ends).
+pub fn fill_alpha_at(style: &FillStyle, local: Point<Twips>) -> u8 {
+    let (g, radial) = match style {
+        FillStyle::Color(c) => return c.a,
+        FillStyle::Bitmap { .. } => return 255,
+        FillStyle::LinearGradient(g) => (g, false),
+        FillStyle::RadialGradient(g) | FillStyle::FocalGradient { gradient: g, .. } => (g, true),
+    };
+    let Some(inv) = ruffle_render::matrix::Matrix::from(g.matrix).inverse() else { return 255 };
+    let p = inv * local;
+    let (x, y) = (f64::from(p.x.get()), f64::from(p.y.get()));
+    let t = if radial { (x * x + y * y).sqrt() / 16384.0 } else { (x + 16384.0) / 32768.0 };
+    let ratio = (t.clamp(0.0, 1.0) * 255.0) as f32;
+    let r = &g.records;
+    let Some(first) = r.first() else { return 0 };
+    if ratio <= f32::from(first.ratio) {
+        return first.color.a;
+    }
+    for w in r.windows(2) {
+        let (a, b) = (&w[0], &w[1]);
+        if ratio <= f32::from(b.ratio) {
+            let span = f32::from(b.ratio.saturating_sub(a.ratio)).max(1.0);
+            let k = (ratio - f32::from(a.ratio)) / span;
+            return (f32::from(a.color.a) + (f32::from(b.color.a) - f32::from(a.color.a)) * k) as u8;
+        }
+    }
+    r.last().map_or(0, |l| l.color.a)
+}
+
+/// Whether a fill leaves any pixel: a colour or gradient that is not fully transparent, or a bitmap.
+pub fn fill_paints(style: &FillStyle) -> bool {
+    match style {
+        FillStyle::Color(c) => c.a >= SEEN_ALPHA,
+        FillStyle::LinearGradient(g) | FillStyle::RadialGradient(g) | FillStyle::FocalGradient { gradient: g, .. } => g.records.iter().any(|r| r.color.a >= SEEN_ALPHA),
+        FillStyle::Bitmap { .. } => true,
+    }
+}
+
+impl Drawing {
+    /// Whether anything drawn leaves a pixel (editor outlines skip invisible hit shapes).
+    pub fn paints(&self) -> bool {
+        let path = |p: &DrawingPath| match p {
+            DrawingPath::Fill(f) => fill_paints(&f.style),
+            DrawingPath::Line(l) => fill_paints(l.style.fill_style()),
+        };
+        self.paths.iter().any(path)
+            || self.current_fill.as_ref().is_some_and(|f| fill_paints(&f.style))
+            || self.current_line.as_ref().is_some_and(|l| fill_paints(l.style.fill_style()))
+    }
+}
+
 impl Default for Drawing {
     fn default() -> Self {
         Self::new()
