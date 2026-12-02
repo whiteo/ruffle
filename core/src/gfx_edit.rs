@@ -127,27 +127,29 @@ fn hits<'gc>(context: &mut UpdateContext<'gc>, obj: DisplayObject<'gc>, point: P
     }
 }
 
-/// The object under a viewport pixel: the deepest component (a non-`flash.*` class such as a button or a
-/// text input) among everything hit there, so a caption or an empty text field lying over a text input
-/// does not hand the pick to the panel holding both; with `leaf` the topmost hit shape itself.
+/// The object under a viewport pixel: the component (a non-`flash.*` class such as a button or a text
+/// input) holding the topmost drawn leaf. When that leaf is a plain overlay of the component (a caption
+/// lying over a text input), the component under it inside the same holder takes the pick. With `leaf`
+/// the topmost drawn leaf itself.
 pub fn pick(context: &mut UpdateContext<'_>, x: f64, y: f64, leaf: bool) -> Option<Vec<String>> {
     let point = context.stage.inverse_view_matrix() * Point::from_pixels(x, y);
     let mut out = Vec::new();
     hits(context, context.stage.into(), point, &mut Vec::new(), &mut out);
-    let top = *out.first()?.last()?;
-    let chosen = if leaf {
-        top
-    } else {
-        let mut best: Option<(usize, DisplayObject<'_>)> = None;
-        for chain in &out {
-            if let Some(i) = chain.iter().rposition(|o| component(context, *o))
-                && best.is_none_or(|b| i > b.0)
-            {
-                best = Some((i, chain[i]));
-            }
+    let first = out.first()?;
+    let top = *first.last()?;
+    if leaf {
+        return Some(path_of(context, top));
+    }
+    let Some(ci) = first.iter().rposition(|o| component(context, *o)) else { return Some(path_of(context, top)) };
+    let holder = first[ci];
+    let under = out[1..].iter().find_map(|chain| {
+        if chain.len() <= ci || !DisplayObject::ptr_eq(chain[ci], holder) {
+            return None;
         }
-        best.map_or(top, |b| b.1)
-    };
+        chain.iter().rposition(|o| component(context, *o)).filter(|j| *j > ci).map(|j| chain[j])
+    });
+    let overlay = first.len() > ci + 1 && !first[ci + 1..].iter().any(|o| component(context, *o));
+    let chosen = if overlay && first.len() == ci + 2 { under.unwrap_or(holder) } else { holder };
     Some(path_of(context, chosen))
 }
 
