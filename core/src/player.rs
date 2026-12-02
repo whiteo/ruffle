@@ -2521,6 +2521,35 @@ impl Player {
         })
     }
 
+    /// L2ReXDat editor: the object under a viewport pixel (see `gfx_edit::pick`).
+    pub fn edit_pick(&mut self, x: f64, y: f64, leaf: bool) -> Option<Vec<String>> {
+        self.mutate_with_update_context(|context| crate::gfx_edit::pick(context, x, y, leaf))
+    }
+
+    pub fn edit_children(&mut self, path: &[String]) -> Vec<crate::gfx_edit::Node> {
+        self.mutate_with_update_context(|context| crate::gfx_edit::children(context, path))
+    }
+
+    pub fn edit_info(&mut self, path: &[String]) -> Option<crate::gfx_edit::Info> {
+        self.mutate_with_update_context(|context| crate::gfx_edit::info(context, path))
+    }
+
+    pub fn edit_set(&mut self, path: &[String], prop: &str, value: ExternalValue) -> bool {
+        self.mutate_with_update_context(|context| crate::gfx_edit::set(context, path, prop, value))
+    }
+
+    pub fn edit_local_delta(&mut self, path: &[String], from: (f64, f64), to: (f64, f64)) -> Option<(f64, f64)> {
+        self.mutate_with_update_context(|context| crate::gfx_edit::local_delta(context, path, from, to))
+    }
+
+    pub fn edit_remove(&mut self, path: &[String]) -> bool {
+        self.mutate_with_update_context(|context| crate::gfx_edit::remove(context, path))
+    }
+
+    pub fn edit_duplicate(&mut self, path: &[String], offset: f64) -> Option<Vec<String>> {
+        self.mutate_with_update_context(|context| crate::gfx_edit::duplicate(context, path, offset))
+    }
+
     /// Invoke a method on an object under the root clip, as a GFx host does (`_root.frameMC.onMove`).
     pub fn call_movie_method(
         &mut self,

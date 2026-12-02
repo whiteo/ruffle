@@ -45,6 +45,7 @@ mod streams;
 pub mod string;
 mod system_properties;
 pub mod gfx_compat;
+pub mod gfx_edit;
 pub mod tag_utils;
 pub mod translator;
 mod tessellation_cache;

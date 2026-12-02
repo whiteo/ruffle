@@ -1,0 +1,211 @@
+//! Editor access to a running movie's display list (L2ReXDat): pick by point, inspect, move, remove and
+//! copy objects addressed by path from the root clip. A path segment is the instance name when it is
+//! explicit and unique among its siblings, else `#<render index>`.
+
+use crate::avm2::activation::Activation as Avm2Activation;
+use crate::avm2::{FunctionArgs, TObject as _, Value as Avm2Value};
+use crate::context::UpdateContext;
+use crate::display_object::BoundsMode;
+use crate::external::Value;
+use crate::prelude::*;
+use crate::string::AvmString;
+
+pub struct Node {
+    pub segment: String,
+    pub class: String,
+    pub children: usize,
+    pub visible: bool,
+}
+
+pub struct Info {
+    pub class: String,
+    /// Viewport pixels: x0, y0, x1, y1.
+    pub bounds: [f64; 4],
+    pub props: Vec<(String, Value)>,
+}
+
+const PROPS: &[&str] = &["x", "y", "width", "height", "scaleX", "scaleY", "rotation", "alpha", "visible", "enabled", "label", "text"];
+
+fn class_of<'gc>(obj: DisplayObject<'gc>, context: &UpdateContext<'gc>) -> String {
+    obj.object2().map(|o| crate::avm2::Object::from(o).instance_of_class_name(context.gc()).to_string()).unwrap_or_default()
+}
+
+fn segment<'gc>(obj: DisplayObject<'gc>) -> String {
+    let Some(parent) = obj.parent().and_then(|p| p.as_container()) else { return String::new() };
+    let name = obj.name().filter(|_| obj.has_explicit_name());
+    if let Some(name) = name {
+        let same = parent.iter_render_list().filter(|c| c.has_explicit_name() && c.name() == Some(name)).count();
+        if same == 1 {
+            return name.to_string();
+        }
+    }
+    let index = parent.iter_render_list().position(|c| DisplayObject::ptr_eq(c, obj)).unwrap_or(0);
+    format!("#{index}")
+}
+
+fn path_of<'gc>(context: &UpdateContext<'gc>, obj: DisplayObject<'gc>) -> Vec<String> {
+    let root = context.stage.root_clip();
+    let mut out = Vec::new();
+    let mut cur = obj;
+    while root.is_none_or(|r| !DisplayObject::ptr_eq(r, cur)) {
+        let Some(parent) = cur.parent() else { break };
+        out.push(segment(cur));
+        cur = parent;
+    }
+    out.reverse();
+    out
+}
+
+fn resolve<'gc>(context: &UpdateContext<'gc>, path: &[String]) -> Option<DisplayObject<'gc>> {
+    let mut cur = context.stage.root_clip()?;
+    for seg in path {
+        let c = cur.as_container()?;
+        cur = match seg.strip_prefix('#') {
+            Some(i) => c.child_by_index(i.parse().ok()?)?,
+            None => c.iter_render_list().find(|k| k.has_explicit_name() && k.name().is_some_and(|n| n.to_string() == *seg))?,
+        };
+    }
+    Some(cur)
+}
+
+fn to_view(context: &UpdateContext<'_>, r: Rectangle<Twips>) -> [f64; 4] {
+    let m = context.stage.view_matrix();
+    let a = m * Point::new(r.x_min, r.y_min);
+    let b = m * Point::new(r.x_max, r.y_max);
+    [a.x.to_pixels(), a.y.to_pixels(), b.x.to_pixels(), b.y.to_pixels()]
+}
+
+/// The object under a viewport pixel: the deepest one of a non-`flash.*` class (a component such as a
+/// button or a text input), or with `leaf` the deepest visible shape itself.
+pub fn pick(context: &mut UpdateContext<'_>, x: f64, y: f64, leaf: bool) -> Option<Vec<String>> {
+    let point = context.stage.inverse_view_matrix() * Point::from_pixels(x, y);
+    let options = HitTestOptions::SKIP_INVISIBLE | HitTestOptions::SKIP_MASK;
+    let mut chain = Vec::new();
+    let mut cur = context.stage.root_clip()?;
+    while let Some(c) = cur.as_container() {
+        let kids: Vec<DisplayObject<'_>> = c.iter_render_list().collect();
+        let hit = kids.into_iter().rev().find(|k| k.clip_depth() == 0 && k.maskee().is_none() && k.hit_test_shape(context, point, options));
+        let Some(hit) = hit else { break };
+        chain.push(hit);
+        cur = hit;
+    }
+    let last = *chain.last()?;
+    let chosen = if leaf {
+        last
+    } else {
+        chain.iter().rev().copied().find(|o| {
+            let class = class_of(*o, context);
+            !class.is_empty() && !class.starts_with("flash.")
+        })
+        .unwrap_or(last)
+    };
+    Some(path_of(context, chosen))
+}
+
+pub fn children(context: &mut UpdateContext<'_>, path: &[String]) -> Vec<Node> {
+    let Some(c) = resolve(context, path).and_then(|o| o.as_container()) else { return Vec::new() };
+    let kids: Vec<DisplayObject<'_>> = c.iter_render_list().collect();
+    kids.into_iter()
+        .map(|k| Node {
+            segment: segment(k),
+            class: class_of(k, context),
+            children: k.as_container().map_or(0, |c| c.num_children()),
+            visible: k.visible(),
+        })
+        .collect()
+}
+
+fn avm2<'gc, R>(context: &mut UpdateContext<'gc>, f: impl FnOnce(&mut Avm2Activation<'_, 'gc>) -> Option<R>) -> Option<R> {
+    let domain = context.library.library_for_movie(*context.root_swf)?.avm2_domain();
+    let mut activation = Avm2Activation::from_domain(context, domain);
+    f(&mut activation)
+}
+
+pub fn info(context: &mut UpdateContext<'_>, path: &[String]) -> Option<Info> {
+    let obj = resolve(context, path)?;
+    let class = class_of(obj, context);
+    let bounds = to_view(context, obj.world_bounds(BoundsMode::Engine));
+    let target = Avm2Value::from(obj.object2()?);
+    let props = avm2(context, |activation| {
+        let mut out = Vec::new();
+        for p in PROPS {
+            let key = AvmString::new_utf8(activation.gc(), *p);
+            let Ok(v) = target.get_public_property(key, activation) else { continue };
+            if matches!(v, Avm2Value::Undefined) {
+                continue;
+            }
+            if let Ok(v) = Value::from_avm2(activation, v) {
+                out.push(((*p).to_owned(), v));
+            }
+        }
+        Some(out)
+    })
+    .unwrap_or_default();
+    Some(Info { class, bounds, props })
+}
+
+pub fn set(context: &mut UpdateContext<'_>, path: &[String], prop: &str, value: Value) -> bool {
+    let Some(obj) = resolve(context, path).and_then(|o| o.object2()) else { return false };
+    let target = Avm2Value::from(obj);
+    avm2(context, |activation| {
+        let v = value.into_avm2(activation.context);
+        let key = AvmString::new_utf8(activation.gc(), prop);
+        target.set_public_property(key, v, activation).ok()
+    })
+    .is_some()
+}
+
+/// Parent-local pixels that the viewport move `from` -> `to` makes for the object at `path`.
+pub fn local_delta(context: &mut UpdateContext<'_>, path: &[String], from: (f64, f64), to: (f64, f64)) -> Option<(f64, f64)> {
+    let parent = resolve(context, path)?.parent()?;
+    let inv = context.stage.inverse_view_matrix();
+    let a = parent.global_to_local(inv * Point::from_pixels(from.0, from.1))?;
+    let b = parent.global_to_local(inv * Point::from_pixels(to.0, to.1))?;
+    Some(((b.x - a.x).to_pixels(), (b.y - a.y).to_pixels()))
+}
+
+pub fn remove(context: &mut UpdateContext<'_>, path: &[String]) -> bool {
+    let Some(obj) = resolve(context, path) else { return false };
+    let (Some(child), Some(parent)) = (obj.object2(), obj.parent().and_then(|p| p.object2())) else { return false };
+    let (child, parent) = (Avm2Value::from(child), Avm2Value::from(parent));
+    avm2(context, |activation| {
+        let name = AvmString::new_utf8(activation.gc(), "removeChild");
+        parent.call_public_property(name, FunctionArgs::from_slice(&[child]), activation).ok()
+    })
+    .is_some()
+}
+
+/// A new instance of the object's class beside it (one render index above, `offset` pixels away),
+/// named `<name>_<n>`, with its label and text copied; returns its path.
+pub fn duplicate(context: &mut UpdateContext<'_>, path: &[String], offset: f64) -> Option<Vec<String>> {
+    let obj = resolve(context, path)?;
+    let parent = obj.parent()?;
+    let index = parent.as_container()?.iter_render_list().position(|c| DisplayObject::ptr_eq(c, obj))?;
+    let taken: Vec<String> = parent.as_container()?.iter_render_list().filter_map(|c| c.name()).map(|n| n.to_string()).collect();
+    let base = obj.name().filter(|_| obj.has_explicit_name()).map_or_else(|| "copy".to_owned(), |n| n.to_string());
+    let name = (1..).map(|n| format!("{base}_{n}")).find(|c| !taken.contains(c))?;
+    let (source, holder) = (Avm2Value::from(obj.object2()?), Avm2Value::from(parent.object2()?));
+    let made = avm2(context, |activation| {
+        let ctor = source.get_public_property(AvmString::new_utf8(activation.gc(), "constructor"), activation).ok()?;
+        let copy = ctor.construct(activation, FunctionArgs::from_slice(&[])).ok()?;
+        let at = Avm2Value::from(index as f64 + 1.0);
+        holder
+            .call_public_property(AvmString::new_utf8(activation.gc(), "addChildAt"), FunctionArgs::from_slice(&[copy, at]), activation)
+            .ok()?;
+        for p in ["x", "y", "label", "text", "scaleX", "scaleY", "rotation", "alpha"] {
+            let key = AvmString::new_utf8(activation.gc(), p);
+            let Ok(mut v) = source.get_public_property(key, activation) else { continue };
+            if matches!(v, Avm2Value::Undefined) {
+                continue;
+            }
+            if p == "x" || p == "y" {
+                v = Avm2Value::from(v.coerce_to_number(activation).ok()? + offset);
+            }
+            let _ = copy.set_public_property(key, v, activation);
+        }
+        let key = AvmString::new_utf8(activation.gc(), "name");
+        let _ = copy.set_public_property(key, AvmString::new_utf8(activation.gc(), &name).into(), activation);
+        copy.as_object()?.as_display_object()
+    })?;
+    Some(path_of(context, made))
+}
